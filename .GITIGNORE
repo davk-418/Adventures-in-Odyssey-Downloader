@@ -1,7 +1,8 @@
 archive/
 
-# Sign-in data: never share these
+# Sign-in data: never publish these
 aio_gui_session.json
+aio_client.json
 *.har
 *.curl
 *.txt
