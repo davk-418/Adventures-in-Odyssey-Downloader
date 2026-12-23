@@ -1,0 +1,2793 @@
+#!/usr/bin/env python3
+r"""
+AIO Downloader V7  (Windows 10/11, run from cmd)
+
+Two ways to work, both ending in the same pipeline:
+
+  AUTOMATIC   Type what you want in plain words. The script asks the Club's API for each
+              signed link, using a session you paste ONCE (any cURL copied from a Club request
+              in the browser). Your password is never asked for and nothing is saved to disk.
+              Several episodes download at the same time (default 3 threads; "t 4" changes it).
+  MANUAL      Type "p" and paste a "Copy as cURL (Windows)" for one audio request.
+
+What you can type (mix them with commas; "h" shows this list while running):
+
+    891                         one episode              886-897 or 886 to 897    a range
+    167a                        one bonus item           731                      (824 resolves to the
+    album 57  /  club season 7  a whole album or season                            episode it is part of)
+    season 7  /  club 7         same as club season 7    albums 5, 6    club seasons 3 to 5
+    heroes                      an album by name         family portraits / ttc / harley / darien
+    cars trains                 part of a title (typos are forgiven; several matches give a pick list)
+    club season 7 unsinkable    a title inside one album or season
+    season 7 episode 3          the 3rd episode of that season
+    album 57 with bonus         include the bonus items  (album 57 bonus = only the bonus items)
+    https://app.adventuresinodyssey.com/content/a354W0000046ULYQA2
+                                an episode link pasted from the app (several links, or links mixed with
+                                the above, are fine). Episodes newer than the catalog are looked up live.
+    f cars trains               just search and pick
+
+Albums, Club seasons and ranges give the main episodes only (bonus items are skipped unless asked).
+
+Each episode is converted with tags and cover in ONE ffmpeg pass and saved in a folder named
+after its album or Club season, inside your download folder:
+
+    <download folder>\Album 57 - A Call to Something More\#0731 Title.mp3
+    <download folder>\Club Season 7\#0891 Cars, Trains, and Motorcycles.mp3
+
+    title, album, album artist, artist, genre, track (position among the main episodes, e.g. 6/12)
+    cover       albums: the album's main cover, the same for every episode
+                Club seasons: each episode's own medium cover
+                (always a baseline RGB JPEG, longest side 800 px)
+
+Output: MP3 by default (VBR V0, ~245 kbps; the source is AAC 256k, so 320k CBR only made bigger files).
+        --format m4a keeps the original AAC audio with no re-encode at all.
+
+Unattended use:
+    python AIO_Downloader_V7.py --select "886-897" --curl-file session.txt --dir D:\AIO --log run.txt
+    python AIO_Downloader_V7.py --select "club season 8" --dry-run        (lists files, downloads nothing)
+
+To cancel a running download without closing cmd: press q (batches) or Ctrl+C. Running
+transfers are stopped, temporary files are removed, and you return to the prompt.
+
+Episodes come from catalog.json (built by build_catalog.py). Anything not in the catalog
+falls back to the aio-rename title rules. Nothing is deleted unless the new file was written.
+"check" lists problems in the catalog data. "refresh" updates the catalog from the newest .har file next to
+this script (needs build_catalog.py; see its header for how to capture the HAR).
+
+Needs: Python 3, ffmpeg + ffprobe on PATH (curl.exe ships with Windows), and
+       pip install colorama tqdm
+"""
+
+import argparse
+import base64
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import unicodedata
+import urllib.error
+import urllib.request
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit, urlunsplit
+
+# ——— Settings you may want to change ————————————————————————————————————
+ARTIST = "Adventures in Odyssey"   # set to "" to leave the artist tag empty
+OUTPUT_FORMAT = "mp3"              # "mp3" or "m4a" (m4a keeps the original AAC audio: no re-encode)
+MP3_QUALITY = "V0"                 # "V0" (best variable bitrate), "V2", or a fixed bitrate such as "320k"
+GENRE = "Audio Drama"              # set to "" to leave the genre empty
+TARGET_LONG_SIDE = 800             # cover: longest side in pixels
+UPSCALE_SMALL_COVERS = True        # False = never enlarge a cover, only shrink
+PREFERRED_MAX_COVER_BYTES = 500_000
+HARD_MAX_COVER_BYTES = 1_000_000
+QSCALE_STEPS = [3, 5, 8, 12, 16, 24]   # ffmpeg JPEG quality, best first
+MIN_AUDIO_BYTES = 50_000
+API_BASE = "https://fotf.my.site.com/aio/services/apexrest/v1"
+APP_ORIGIN = "https://app.adventuresinodyssey.com"
+API_DELAY_SECONDS = 2.0            # pause between API lookups (one at a time, like normal use)
+CONFIRM_ABOVE = 20                 # ask before a selection larger than this
+ALLOWED_MEDIA_DOMAINS = ("adventuresinodyssey.com",)   # only download from the Club's own media host
+DEFAULT_WORKERS = 3                # episodes downloaded at the same time ("t 4" changes it)
+MAX_WORKERS = 6
+CATALOG_STALE_DAYS = 60            # warn when catalog.json is older than this
+EXPECTED_CATALOG_VERSION = 2
+DURATION_TOLERANCE_SECONDS = 3.0   # a finished file may be this much shorter than the download
+STALE_PART_SECONDS = 600           # leftover temp files older than this are removed at startup
+CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY}
+OPTIONS = {"overwrite": False, "dry_run": False, "interactive": True}
+
+# ——— Pre-req checks ————————————————————————————————————————————————————
+missing_modules = []
+for _mod in ("colorama", "tqdm"):
+    try:
+        __import__(_mod)
+    except ImportError:
+        missing_modules.append(_mod)
+missing_tools = [t for t in ("curl", "ffmpeg", "ffprobe") if shutil.which(t) is None]
+if missing_modules or missing_tools:
+    if missing_modules:
+        print("Missing Python packages: " + ", ".join(missing_modules))
+        print("  Fix: pip install " + " ".join(missing_modules))
+    if missing_tools:
+        print("Not found on PATH: " + ", ".join(missing_tools))
+        if "curl" in missing_tools:
+            print("  curl.exe ships with Windows 10 (1803+) and 11.")
+        if "ffmpeg" in missing_tools or "ffprobe" in missing_tools:
+            print("  Fix: winget install Gyan.FFmpeg   (then reopen cmd)")
+    sys.exit(1)
+
+from colorama import Fore, init as colorama_init  # noqa: E402
+from tqdm import tqdm  # noqa: E402
+
+colorama_init(autoreset=True)
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")   # never crash on characters cmd cannot print
+    except Exception:
+        pass
+
+
+def app_dir():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+PRINT_LOCK = threading.Lock()
+EXTERNAL_CANCEL = threading.Event()  # set by another program (the window version) to cancel a batch
+ACTIVE = set()                      # running curl/ffmpeg processes, so a cancel can stop them
+ACTIVE_LOCK = threading.Lock()
+
+try:
+    import msvcrt                   # Windows only: lets "q" cancel a running batch without Enter
+except ImportError:
+    msvcrt = None
+
+
+class Cancelled(Exception):
+    pass
+
+
+LOG_FH = None
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def open_log(path):
+    global LOG_FH
+    try:
+        LOG_FH = open(path, "a", encoding="utf-8", buffering=1)
+        LOG_FH.write(f"\n=== {datetime.now():%Y-%m-%d %H:%M:%S} AIO Downloader V7 ===\n")
+    except OSError as e:
+        print(f"Could not open the log file: {e}")
+
+
+def _write_log(text):                   # caller holds PRINT_LOCK
+    if LOG_FH:
+        try:
+            LOG_FH.write(f"{datetime.now():%H:%M:%S} {ANSI_RE.sub('', text)}\n")
+        except OSError:
+            pass
+
+
+def log_exception():
+    with PRINT_LOCK:
+        _write_log(traceback.format_exc())
+
+
+def _say(text):
+    with PRINT_LOCK:
+        print(text)
+        _write_log(text)
+
+
+def info(msg):
+    _say(msg)
+
+
+def good(msg):
+    _say(Fore.GREEN + msg)
+
+
+def warn(msg):
+    _say(Fore.YELLOW + msg)
+
+
+def bad(msg):
+    _say(Fore.RED + msg)
+
+
+def q_pressed():
+    """True if the q key was pressed (Windows console only). Other keys are ignored."""
+    if msvcrt is None:
+        return False
+    pressed = False
+    while msvcrt.kbhit():
+        if msvcrt.getwch().lower() == "q":
+            pressed = True
+    return pressed
+
+
+def terminate_active():
+    with ACTIVE_LOCK:
+        procs = list(ACTIVE)
+    for p in procs:
+        try:
+            p.terminate()
+        except OSError:
+            pass
+
+
+def run_tracked(cmd, cancel=None, quiet=False):
+    """Run a command. It is registered so a cancel can stop it. Returns the return code."""
+    sink = subprocess.DEVNULL if quiet else None
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+    with ACTIVE_LOCK:
+        ACTIVE.add(p)
+    try:
+        while True:
+            try:
+                return p.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                if cancel is not None and cancel.is_set():
+                    p.terminate()
+                    p.wait()
+                    return -1
+    except KeyboardInterrupt:
+        p.terminate()
+        raise
+    finally:
+        with ACTIVE_LOCK:
+            ACTIVE.discard(p)
+
+
+class ApiGate:
+    """Spaces API lookups at least `delay` seconds apart, across all threads."""
+
+    def __init__(self, delay):
+        self.delay = delay
+        self.lock = threading.Lock()
+        self.last = 0.0
+
+    def wait(self, cancel):
+        with self.lock:
+            while cancel is None or not cancel.is_set():
+                remaining = self.last + self.delay - time.time()
+                if remaining <= 0:
+                    break
+                time.sleep(min(remaining, 0.1))
+            self.last = time.time()
+
+
+API_GATE = ApiGate(API_DELAY_SECONDS)     # every API request, from every thread, goes through this
+
+
+# ——— Saved settings (folder and thread count only; never tokens) ——————————
+def load_settings(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_settings(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1)
+    except OSError:
+        pass
+
+
+def read_text_file(path):
+    """Read a text file saved by any Windows tool (PowerShell and Notepad may write UTF-16 or add a BOM)."""
+    data = Path(path).read_bytes()
+    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return data.decode(encoding, "replace")
+
+
+def valid_quality(value):
+    return bool(re.fullmatch(r"[Vv][0-9]|\d{2,3}k?", value))
+
+
+def quality_arg(value):
+    if not valid_quality(value):
+        raise argparse.ArgumentTypeError("use V0 (best) to V9, or a bitrate such as 320k")
+    return value
+
+
+def resolve_download_dir(raw):
+    """Turn what was typed into a folder path. Returns (path, note or None)."""
+    text = os.path.expanduser(os.path.expandvars(raw.strip().strip('"').strip("'")))
+    cwd = os.getcwd()
+    if not text or text == ".":
+        return cwd, None
+    if os.path.isabs(text):
+        return os.path.abspath(text), None
+    norm = lambda p: os.path.normcase(os.path.normpath(p))
+    if norm(cwd) == norm(text) or norm(cwd).endswith(os.sep + norm(text)):
+        return cwd, "Using current folder"
+    return os.path.abspath(text), "Using relative path inside current directory"
+
+
+# ——— Input helpers ——————————————————————————————————————————————————————
+def expand_path(path):
+    path = path.strip().strip('"').strip("'")
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
+
+
+def ask(prompt, valid=None):
+    """Read a line. 'q' quits. If `valid` is given, only those answers (lowercase) are accepted."""
+    while True:
+        resp = input(prompt).strip()
+        if resp.lower() == "q":
+            print("Exiting.")
+            sys.exit(0)
+        if valid is None:
+            return resp
+        if resp.lower() in valid:
+            return resp.lower()
+        print(f"Please enter one of {sorted(valid)} or q to quit.")
+
+
+# ——— cURL parsing ————————————————————————————————————————————————————————
+def _unescape_cmd(raw):
+    """Undo the ^ escaping of 'Copy as cURL (Windows)'."""
+    raw = raw.replace('\\^"', "\x02")                 # \^" is a literal quote inside a quoted string
+    raw = re.sub(r"\^\r?\n", " ", raw)                # ^ at the end of a line continues the command
+    raw = re.sub(r"\^(.)", r"\1", raw, flags=re.S)    # ^x -> x, ^^ -> ^
+    return raw
+
+
+def _shell_split(text):
+    """Split like a shell: 'single', "double" (with \" and \\), $'ansi-c' and backslash escapes."""
+    toks, cur, have, i, n = [], [], False, 0, len(text)
+    ansi = {"n": "\n", "r": "\r", "t": "\t", "'": "'", "\\": "\\", '"': '"'}
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            if have:
+                toks.append("".join(cur))
+                cur, have = [], False
+        elif c == "$" and text[i + 1:i + 2] == "'":
+            i += 2
+            have = True
+            while i < n and text[i] != "'":
+                if text[i] == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    m = re.match(r"x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})", text[i + 1:])
+                    if m:
+                        cur.append(chr(int(m.group(1) or m.group(2), 16)))
+                        i += 1 + len(m.group(0))
+                        continue
+                    cur.append(ansi.get(nxt, nxt))
+                    i += 2
+                    continue
+                cur.append(text[i])
+                i += 1
+        elif c == "'":
+            i += 1
+            have = True
+            while i < n and text[i] != "'":
+                cur.append(text[i])
+                i += 1
+        elif c == '"':
+            i += 1
+            have = True
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
+                    cur.append(text[i + 1])
+                    i += 2
+                    continue
+                cur.append('"' if text[i] == "\x02" else text[i])
+                i += 1
+        elif c == "\\" and i + 1 < n:
+            cur.append(text[i + 1])
+            have = True
+            i += 1
+        else:
+            cur.append('"' if c == "\x02" else c)
+            have = True
+        i += 1
+    if have:
+        toks.append("".join(cur))
+    return toks
+
+
+CURL_OPTIONS_WITH_VALUE = {"-X", "--request", "-e", "--referer", "-o", "--output", "-d", "--data", "--data-raw",
+                           "--data-binary", "--data-urlencode", "-A", "--user-agent", "-u", "--user", "-x",
+                           "--proxy", "-F", "--form", "-m", "--max-time", "--connect-timeout", "-w", "-T"}
+
+
+def parse_curl(lines):
+    """Read a cURL copied from the browser (Windows cmd or bash style). Returns url, headers, cookie."""
+    raw = "\n".join(lines)
+    if '^"' in raw or re.search(r"\^\s*$", raw, re.M):
+        raw = _unescape_cmd(raw)
+    else:
+        raw = re.sub(r"\\\r?\n", " ", raw)
+    toks = _shell_split(raw)
+    url, headers, cookie, i = None, [], None, 0
+    while i < len(toks):
+        t = toks[i]
+        nxt = toks[i + 1] if i + 1 < len(toks) else None
+        if t in ("-H", "--header") and nxt is not None:
+            if not nxt.lower().startswith("range:"):
+                headers.append(nxt)
+            i += 2
+        elif t in ("-b", "--cookie") and nxt is not None:
+            cookie = nxt
+            i += 2
+        elif t == "--url" and nxt is not None:
+            url = url or nxt
+            i += 2
+        elif t in CURL_OPTIONS_WITH_VALUE and nxt is not None:
+            i += 2
+        else:
+            if url is None and re.match(r"https?://", t):
+                url = t
+            i += 1
+    return {"url": url, "headers": headers, "cookie": cookie} if url else None
+
+
+def read_curl():
+    print("\nPaste your cURL (Windows) and press Enter twice. 'q' to quit.")
+    lines = []
+    while True:
+        line = input()
+        if not line.strip():
+            break
+        if line.strip().lower() == "q":
+            print("Exiting.")
+            sys.exit(0)
+        lines.append(line)
+    item = parse_curl(lines)
+    if not item:
+        bad("ERROR: No URL found in what you pasted.")
+    return item
+
+
+def url_expiry(url):
+    """Return the signed link's expiry (epoch seconds) from its CloudFront Policy, or None."""
+    policy = parse_qs(urlparse(url).query).get("Policy", [None])[0]
+    if not policy:
+        return None
+    s = policy.replace("-", "+").replace("_", "=").replace("~", "/")
+    s += "=" * (-len(s) % 4)
+    try:
+        data = json.loads(base64.b64decode(s))
+        return int(data["Statement"][0]["Condition"]["DateLessThan"]["AWS:EpochTime"])
+    except Exception:
+        return None
+
+
+# ——— Catalog ——————————————————————————————————————————————————————————
+def clean_text(text):
+    """Collapse runs of whitespace (a few catalog titles have double spaces)."""
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def build_catalog_index(episodes):
+    by_path, by_base, by_number, by_id, by_id15 = {}, {}, {}, {}, {}
+    for e in episodes:
+        by_path[e["audio_path"]] = e
+        if e.get("id"):
+            by_id[e["id"]] = e
+            by_id15[e["id"][:15]] = e
+        by_base.setdefault(e["audio_path"].rsplit("/", 1)[-1].lower(), []).append(e)
+        if e.get("number") is not None:
+            by_number.setdefault((e["number"], e["suffix"]), []).append(e)
+        words = fold(e["title"]).split()
+        stems = [stem(w) for w in words if w not in STOP_WORDS] or [stem(w) for w in words]
+        e["_ix"] = {"phrase": " ".join(words), "stems": stems, "stemset": set(stems)}
+    sorted_main = sorted((e for e in episodes if e.get("number") is not None and not is_bonus_rec(e)),
+                         key=lambda r: r["number"])
+    # A slot that is missing right after "Part 2 and 3 of 4" belongs to that combined episode (824 -> 823).
+    aliases = {}
+    for e in sorted_main:
+        if re.search(r"(?i)\bparts?\s+\d+\s+(?:and|&)\s+\d+\s+of\s+\d+", e["title"]):
+            if (e["number"] + 1, "") not in by_number:
+                aliases[(e["number"] + 1, "")] = e
+    collections = build_collections(episodes)
+    limits = {}
+    for c in collections:
+        if c["number"] is not None:
+            limits[c["kind"]] = max(limits.get(c["kind"], 0), c["number"])
+    vocab = {s for e in episodes for s in e["_ix"]["stems"]}
+    return {"by_path": by_path, "by_base": by_base, "by_number": by_number, "by_id": by_id, "by_id15": by_id15,
+            "records": episodes,
+            "sorted_main": sorted_main, "aliases": aliases, "collections": collections, "limits": limits,
+            "vocab": vocab, "vocab_list": sorted(vocab),
+            "max_number": max((e["number"] for e in sorted_main), default=0)}
+
+
+def catalog_age_days(catalog):
+    try:
+        return (datetime.now() - datetime.strptime(str(catalog.get("generated")), "%Y-%m-%d")).days
+    except ValueError:
+        return None
+
+
+CLUB_HALF_NAME = re.compile(r"Club\s+Season\s+(\d+)(?:\s*-?\s*Part\s+(\d+))?", re.I)
+
+
+def split_club_seasons(episodes):
+    """The Club also lists its seasons as "half albums" ("#68 \u00bd: Club Season 7", sometimes in two parts).
+    File them as plain Club seasons, one per season, never as albums. Returns how many items changed."""
+    seasons, changed = {}, 0
+    for e in episodes:
+        c = e.get("collection") or {}
+        m = CLUB_HALF_NAME.search(str(c.get("title") or ""))
+        if c.get("kind") == "club_season":
+            seasons.setdefault(c.get("number"), []).append((0, c.get("track") or 0, e))
+        elif m:
+            seasons.setdefault(int(m.group(1)), []).append((int(m.group(2) or 1), c.get("track") or 0, e))
+            changed += 1
+    for number, rows in seasons.items():
+        if not any(part for part, _, _ in rows):
+            continue                                      # this season was already filed correctly
+        if all(e.get("number") is not None for _, _, e in rows):     # seasons run in episode-number order,
+            rows.sort(key=lambda r: (r[2]["number"], r[2].get("suffix") or ""))   # even if only one part was re-read
+        else:
+            rows.sort(key=lambda r: (r[0], r[1]))
+        mains = [e for _, _, e in rows if not e.get("bonus")]
+        for track, (_, _, e) in enumerate(rows, 1):
+            e["collection"] = {"kind": "club_season", "number": number, "title": None, "track": track,
+                               "track_total": len(rows),
+                               "main_track": mains.index(e) + 1 if e in mains else None,
+                               "main_track_total": len(mains)}
+            e["cover"] = e.get("cover_medium") or e.get("cover")
+    return changed
+
+
+def load_catalog(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        warn(f"catalog.json not found at {path}. Falling back to title rules; covers will be asked for.")
+        return None
+    except (OSError, json.JSONDecodeError) as e:
+        warn(f"Could not read the catalog ({e}). Falling back to title rules.")
+        return None
+    episodes = data.get("episodes", [])
+    fixed = 0
+    for e in episodes:
+        title = clean_text(e.get("title"))
+        fixed += title != e.get("title")
+        e["title"], e["suffix"] = title, e.get("suffix") or ""
+    split_club_seasons(episodes)
+    catalog = build_catalog_index(episodes)
+    catalog.update({"generated": data.get("generated"), "version": data.get("version"), "fixed_titles": fixed})
+    info(f"Catalog: {len(episodes)} items (generated {data.get('generated', '?')})")
+    if (data.get("version") or 0) < EXPECTED_CATALOG_VERSION:      # newer catalogs are fine
+        warn(f"This catalog is version {data.get('version')}; the script needs {EXPECTED_CATALOG_VERSION} or newer. "
+             "Some fields may be missing.")
+    age = catalog_age_days(catalog)
+    if age is not None and age > CATALOG_STALE_DAYS:
+        warn(f"The catalog is {age} days old. If newer episodes are missing, rebuild it with build_catalog.py "
+             "(type 'refresh').")
+    return catalog
+
+
+def catalog_report(catalog):
+    """Self-check of the catalog data. Returns a list of plain sentences."""
+    recs, notes = catalog["records"], []
+    no_number = [r for r in recs if r.get("number") is None]
+    if no_number:
+        names = sorted({(r.get("collection") or {}).get("title") or "?" for r in no_number})
+        notes.append(f"{len(no_number)} items have no episode number ({', '.join(names)}); select them by name.")
+    present = {n for (n, _s) in catalog["by_number"]}
+    if present:
+        gaps = [n for n in range(min(present), max(present) + 1) if n not in present]
+        merged = [n for n in gaps if (n, "") in catalog["aliases"]]
+        real = [n for n in gaps if n not in merged]
+        if real:
+            notes.append("Numbers missing from the catalog: " + ", ".join(f"#{n}" for n in real))
+        if merged:
+            notes.append("Numbers folded into a combined episode: "
+                         + ", ".join(f"#{n} -> #{catalog['aliases'][(n, '')]['number']}" for n in merged))
+    dup_numbers = [f"#{n}{s}" for (n, s), v in catalog["by_number"].items() if len(v) > 1]
+    if dup_numbers:
+        notes.append("Number used twice: " + ", ".join(dup_numbers))
+    if len(catalog["by_path"]) != len(recs):
+        notes.append(f"{len(recs) - len(catalog['by_path'])} items share an audio path with another item.")
+    dup_base = [b for b, v in catalog["by_base"].items() if len(v) > 1]
+    if dup_base:
+        notes.append("Several items share one file name: " + ", ".join(dup_base))
+    if catalog.get("fixed_titles"):
+        notes.append(f"{catalog['fixed_titles']} titles had extra spaces (cleaned when loaded).")
+    cut = [r["title"] for r in recs if r["title"].endswith(("...", "…"))]
+    if cut:
+        notes.append("Titles that look cut off: " + "; ".join(cut))
+    if any(not r.get("id") for r in recs):
+        notes.append(f"{sum(1 for r in recs if not r.get('id'))} items have no id (cannot be looked up automatically).")
+    return notes
+
+
+def find_record(catalog, url):
+    if not catalog:
+        return None
+    path = unquote(urlparse(url).path).lstrip("/")
+    rec = catalog["by_path"].get(path)
+    if rec:
+        return rec
+    base = path.rsplit("/", 1)[-1].lower()
+    cands = catalog["by_base"].get(base, [])
+    if len(cands) == 1:
+        return cands[0]
+    m = re.match(r"(\d{1,4})([a-z]?)(?=[-_ .])", base)
+    if cands and m:                       # several items share this file name: tell them apart by number
+        same = [r for r in cands if r["number"] == int(m.group(1)) and (r["suffix"] or "") == m.group(2)]
+        if len(same) == 1:
+            return same[0]
+    return None
+
+
+# ——— Names and tags ————————————————————————————————————————————————————
+def safe_filename(name):
+    name = name.replace(":", " -")
+    name = re.sub(r'[<>"/\\|?*\x00-\x1f]', "", name)
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    return name[:150].rstrip(" .")
+
+
+def album_tag(collection):
+    if not collection:
+        return ""
+    kind, number, title = collection.get("kind"), collection.get("number"), collection.get("title")
+    if kind == "club_season":
+        return f"Club Season {number}"
+    if kind == "album":
+        return f"Album {number}: {title}"
+    return title or ""
+
+
+def build_filename(rec):
+    number, suffix, title = rec.get("number"), rec.get("suffix") or "", rec["title"]
+    if number is not None:
+        name = f"#{number:04d}{suffix} {title}"
+    else:
+        col = rec.get("collection") or {}
+        label = col.get("title") or "Adventures in Odyssey"
+        track = col.get("track")
+        name = f"{label} {track:02d} {title}" if track else f"{label} {title}"
+    return safe_filename(name) + out_ext()
+
+
+def collection_folder(rec):
+    """Folder (inside the download folder) for this item: its album or Club season."""
+    tag = album_tag(rec.get("collection"))
+    return safe_filename(tag) if tag else ""
+
+
+def is_bonus_rec(rec):
+    return bool(rec.get("bonus")) or bool(rec.get("suffix")) or rec.get("media") == "video" \
+        or (rec.get("title") or "").upper().startswith("BONUS")
+
+
+def tags_from_record(rec):
+    col = rec.get("collection") or {}
+    if "main_track" in col:          # track among the main episodes; bonus items get no track number
+        track = f"{col['main_track']}/{col['main_track_total']}" if col.get("main_track") else ""
+    elif col.get("track"):
+        track = f"{col['track']}/{col['track_total']}"
+    else:
+        track = ""
+    return {"title": clean_text(rec["title"]), "album": album_tag(col), "track": track, "artist": ARTIST,
+            "album_artist": ARTIST, "genre": GENRE}
+
+
+# ——— Fallback naming (ported from aio-rename) ——————————————————————————
+MINOR_WORDS = {"a", "an", "the", "and", "but", "or", "nor", "for", "so", "yet",
+               "as", "at", "by", "in", "of", "on", "per", "to", "via", "vs"}
+ACRONYMS = {"AIO", "FBI", "NASA", "USA", "AM", "PM", "TV"}
+STRIP_WORDS = {"mp3", "m4a", "flac", "aac", "mp4", "club", "wav"}
+CONTRACTIONS = {
+    "youre": "you're", "im": "I'm", "dont": "don't", "cant": "can't", "wont": "won't",
+    "isnt": "isn't", "shouldnt": "shouldn't", "couldnt": "couldn't", "wouldnt": "wouldn't",
+    "theyre": "they're", "weve": "we've", "ive": "I've", "lets": "let's", "whos": "who's",
+}
+
+
+def _preserve_acronyms(word):
+    if word.isupper() and len(word) > 1:
+        return word
+    if word.upper() in ACRONYMS:
+        return word.upper()
+    return None
+
+
+def _capitalize_word(word):
+    kept = _preserve_acronyms(word)
+    if kept is not None:
+        return kept
+    if not word:
+        return word
+    if "'" in word:
+        first, rest = word.split("'", 1)
+        return first[:1].upper() + first[1:].lower() + "'" + rest.lower()
+    return word[:1].upper() + word[1:].lower()
+
+
+def title_case(raw):
+    words = raw.replace("_", " ").strip().split()
+
+    def one(w, is_first, is_last):
+        if "-" not in w:
+            kept = _preserve_acronyms(w)
+            if kept is not None:
+                return kept
+            if not is_first and not is_last and w.lower() in MINOR_WORDS:
+                return w.lower()
+            return _capitalize_word(w)
+        parts = []
+        for i, p in enumerate(w.split("-")):
+            kept = _preserve_acronyms(p)
+            if kept is not None:
+                parts.append(kept)
+            elif i > 0 and p.lower() in MINOR_WORDS:
+                parts.append(p.lower())
+            else:
+                parts.append(_capitalize_word(p))
+        return "-".join(parts)
+
+    out = [one(w, i == 0, i == len(words) - 1) for i, w in enumerate(words)]
+    if out:
+        out[0] = _capitalize_word(out[0])
+        out[-1] = _capitalize_word(out[-1])
+    return " ".join(out)
+
+
+def clean_slug_title(raw):
+    placeholder = "BTVPLACEHOLDER"
+    s = re.sub(r"(?i)(?:(?<=^)|(?<=_)|(?<=\.)|(?<=-))b_tv(?=(?:$|_|\.|-))", placeholder, raw)
+    s = re.sub(r"[\(\[\{].+?[\)\]\}]", " ", s)
+    s = re.sub(r"[._\-]+", " ", s)
+    s = re.sub(r"\b(" + "|".join(map(re.escape, STRIP_WORDS)) + r")\b", "", s, flags=re.I)
+    s = " ".join(w for w in s.split() if "kbps" not in w.lower())
+    m = re.search(r"\bpart\s+\d+\s+of\s+\d+\b", s, flags=re.I)
+    if m and s[:m.start()].strip() and not s[:m.start()].rstrip().endswith(","):
+        s = s[:m.start()].rstrip() + ", " + s[m.start():]
+    s = s.replace(placeholder, "B-TV")
+    s = " ".join(CONTRACTIONS.get(w.lower(), w) for w in s.split())
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
+def fallback_record(url):
+    """Best-effort record from the URL's file name when the catalog has no entry."""
+    base = unquote(urlparse(url).path).rsplit("/", 1)[-1]
+    stem = os.path.splitext(base)[0]
+    m = re.match(r"^(\d{1,4})([a-z]?)[-_ .]+(.+)$", stem)
+    number, suffix, slug = (int(m.group(1)), m.group(2), m.group(3)) if m else (None, "", stem)
+    title = title_case(clean_slug_title(slug)) or stem
+    return {"number": number, "suffix": suffix, "title": title, "media": "audio",
+            "audio_path": "", "cover_small": "", "cover_medium": "", "collection": None}
+
+
+# ——— Downloading ————————————————————————————————————————————————————————
+def curl_get(url, dest, headers=None, cookie=None, show_progress=False, attempts=1, cancel=None):
+    cmd = ["curl", "-#" if show_progress else "-s", "-L", "-f", "--proto-redir", "=https",
+           "--connect-timeout", "20", "--speed-time", "30", "--speed-limit", "1000",   # a stalled transfer ends
+           "--retry", "2", "--retry-delay", "2", url]
+    for h in headers or []:
+        cmd += ["-H", h]
+    if cookie:
+        cmd += ["-b", cookie]
+    cmd += ["-o", str(dest)]
+    for i in range(attempts):
+        if run_tracked(cmd, cancel=cancel, quiet=not show_progress) == 0:
+            return True
+        if cancel is not None and cancel.is_set():
+            return False
+        if i < attempts - 1:
+            time.sleep(1.5 ** i)
+    return False
+
+
+def probe_duration(path):
+    res = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        return float(res.stdout.decode().strip())
+    except ValueError:
+        return 0.0
+
+
+def probe_audio_codec(path):
+    res = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
+         "-of", "csv=p=0", str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return res.stdout.decode().strip()
+
+
+def download_audio(item, dest, quiet=False, cancel=None):
+    """API links: the web player's headers first. Pasted links: the URL alone first."""
+    url = item["url"]
+    show = not quiet
+    if show:
+        info("Downloading episode...")
+    if item.get("browser_headers"):
+        if curl_get(url, dest, headers=item["headers"], show_progress=show, attempts=2, cancel=cancel):
+            return True
+        if cancel is not None and cancel.is_set():
+            return False
+        if show:
+            warn("The request with browser headers failed; trying the plain link...")
+        return curl_get(url, dest, show_progress=show, cancel=cancel)
+    if curl_get(url, dest, show_progress=show, cancel=cancel):
+        return True
+    if cancel is not None and cancel.is_set():
+        return False
+    if not host_allowed(url)[0]:                      # never send pasted cookies or headers to another host
+        if show:
+            warn("This link is not on the Club's media host, so your cookies and headers were not sent to it.")
+        return False
+    if show:
+        warn("Plain request failed; retrying with the headers from your cURL...")
+    return curl_get(url, dest, headers=item["headers"] + ["Range: bytes=0-"],
+                    cookie=item["cookie"], show_progress=show, attempts=2, cancel=cancel)
+
+
+# ——— Cover art ————————————————————————————————————————————————————————
+def ffmpeg_cover_cmd(infile, outfile, qscale):
+    if UPSCALE_SMALL_COVERS:
+        w = f"if(gte(iw,ih),{TARGET_LONG_SIDE},-2)"
+        h = f"if(gte(iw,ih),-2,{TARGET_LONG_SIDE})"
+    else:
+        w = f"if(gte(iw,ih),min({TARGET_LONG_SIDE},iw),-2)"
+        h = f"if(gte(iw,ih),-2,min({TARGET_LONG_SIDE},ih))"
+    vf = f"scale='{w}':'{h}':flags=lanczos,format=yuvj420p"
+    return ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(infile),
+            "-map", "0:v:0", "-frames:v", "1", "-vf", vf, "-c:v", "mjpeg", "-q:v", str(qscale),
+            "-map_metadata", "-1", "-update", "1", str(outfile)]
+
+
+def make_temp(suffix):
+    """A closed temp file path (no leaked handle)."""
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    return path
+
+
+def normalize_cover(src):
+    """Any image -> baseline RGB JPEG, aspect ratio kept, <= 500 KB preferred, <= 1 MB hard."""
+    out = make_temp(".jpg")
+    fallback = None
+    try:
+        for q in QSCALE_STEPS:
+            res = subprocess.run(ffmpeg_cover_cmd(src, out, q), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            if res.returncode != 0:
+                warn(f"Cover conversion failed: {res.stderr.strip()}")
+                os.remove(out)
+                return None
+            size = os.path.getsize(out)
+            if size <= PREFERRED_MAX_COVER_BYTES:
+                return out
+            if size <= HARD_MAX_COVER_BYTES and fallback is None:
+                fallback = make_temp(".jpg")
+                shutil.copyfile(out, fallback)
+        if fallback:
+            shutil.move(fallback, out)
+            fallback = None
+            return out
+        warn("Cover could not be made smaller than 1 MB.")
+        os.remove(out)
+        return None
+    finally:
+        if fallback and os.path.exists(fallback):
+            os.remove(fallback)
+
+
+def encode_url(url):
+    """Percent-encode spaces etc. in the path without touching existing %XX escapes."""
+    p = urlsplit(url)
+    return urlunsplit((p.scheme, p.netloc, quote(p.path, safe="/%:@!$&'()*+,;=-._~"), p.query, p.fragment))
+
+
+_COVER_LOCKS, _COVER_LOCKS_GUARD = {}, threading.Lock()
+
+
+def cover_lock(key):
+    """One lock per cover, so threads wanting different covers never wait for each other."""
+    with _COVER_LOCKS_GUARD:
+        return _COVER_LOCKS.setdefault(key, threading.Lock())
+
+
+def cover_cache_name(url):
+    """The cache key includes the cover settings, so changing them never serves stale covers."""
+    settings = f"{TARGET_LONG_SIDE}|{UPSCALE_SMALL_COVERS}|{PREFERRED_MAX_COVER_BYTES}|{HARD_MAX_COVER_BYTES}|{QSCALE_STEPS}"
+    return hashlib.sha1(f"{url}|{settings}".encode("utf-8")).hexdigest() + ".jpg"
+
+
+def get_cover(url, cache_dir):
+    """Download (no credentials) and normalize a cover; results are cached by URL and settings.
+    The same cover is fetched once even when threads ask together."""
+    url = encode_url(url)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_dir / cover_cache_name(url)
+    with cover_lock(cached.name):
+        if cached.exists() and cached.stat().st_size > 0:
+            return cached
+        raw = make_temp(".img")
+        fixed = None
+        try:
+            info("Downloading cover...")
+            if not curl_get(url, raw, attempts=2):
+                warn("Cover download failed.")
+                return None
+            fixed = normalize_cover(raw)
+            if not fixed:
+                return None
+            staged = cached.with_suffix(".tmp")
+            shutil.copyfile(fixed, staged)
+            os.replace(staged, cached)
+            return cached
+        finally:
+            for leftover in (raw, fixed):
+                if leftover and os.path.exists(leftover):
+                    os.remove(leftover)
+
+
+# ——— Convert + tag + cover in one ffmpeg pass ———————————————————————————
+def quality_args(quality):
+    """'V0'/'V2' = variable bitrate, '320k' = fixed bitrate."""
+    q = (quality or "").strip()
+    m = re.fullmatch(r"[Vv]([0-9])", q)
+    if m:
+        return ["-q:a", m.group(1)]
+    m = re.fullmatch(r"(\d{2,3})k?", q, re.I)
+    if m:
+        return ["-b:a", f"{m.group(1)}k"]
+    return ["-q:a", "0"]
+
+
+def out_ext():
+    return ".m4a" if CONFIG["format"] == "m4a" else ".mp3"
+
+
+def plan_audio(source_codec):
+    """Returns (copy_audio, text for the progress line) for the chosen output format."""
+    if CONFIG["format"] == "m4a":
+        copy = source_codec == "aac"
+        return copy, "Copying audio (no re-encode)..." if copy else "Converting to AAC 256k, tagging..."
+    copy = source_codec == "mp3"
+    return copy, "Copying audio..." if copy else f"Converting to MP3 ({CONFIG['quality']}), tagging..."
+
+
+def build_audio_cmd(src, cover, out, tags, copy_audio):
+    m4a = CONFIG["format"] == "m4a"
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src)]
+    if cover:
+        cmd += ["-i", str(cover)]
+    cmd += ["-map", "0:a:0"]
+    if cover:
+        cmd += ["-map", "1:v:0"]
+    cmd += ["-map_metadata", "-1"]
+    if copy_audio:
+        cmd += ["-c:a", "copy"]
+    elif m4a:
+        cmd += ["-c:a", "aac", "-b:a", "256k"]
+    else:
+        cmd += ["-c:a", "libmp3lame"] + quality_args(CONFIG["quality"])
+    if cover:
+        cmd += ["-c:v", "copy", "-disposition:v:0", "attached_pic"]
+        if not m4a:
+            cmd += ["-metadata:s:v:0", "title=Cover", "-metadata:s:v:0", "comment=Cover (front)"]
+    if m4a:
+        cmd += ["-movflags", "+faststart", "-fflags", "+bitexact"]
+    else:   # bitexact: no encoder tag
+        cmd += ["-id3v2_version", "3", "-write_id3v1", "0", "-fflags", "+bitexact"]
+    for key, value in tags.items():
+        if value:
+            cmd += ["-metadata", f"{key}={value}"]
+    cmd += ["-f", "ipod" if m4a else "mp3", str(out)]
+    return cmd
+
+
+def run_ffmpeg_with_progress(cmd, total_secs, cancel=None):
+    full = cmd[:-1] + ["-progress", "pipe:1", "-nostats"] + cmd[-1:]
+    err = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+    bar = None
+    try:
+        p = subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
+                             text=True, bufsize=1)
+        with ACTIVE_LOCK:
+            ACTIVE.add(p)
+        bar = tqdm(total=max(1.0, total_secs), ncols=80, leave=True, bar_format="{percentage:3.0f}%|{bar}|")
+        try:
+            for line in p.stdout:
+                line = line.strip()
+                if line.startswith("out_time_ms="):
+                    try:
+                        bar.update(max(0.0, min(total_secs, int(line.split("=", 1)[1]) / 1_000_000) - bar.n))
+                    except ValueError:
+                        pass
+            p.wait()
+        except KeyboardInterrupt:
+            p.terminate()
+            raise
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE.discard(p)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        if p.returncode != 0:
+            err.seek(0)
+            raise RuntimeError(err.read().strip() or f"ffmpeg exited with code {p.returncode}")
+    finally:
+        if bar is not None:
+            bar.close()
+        err.close()
+
+
+def run_ffmpeg_quiet(cmd, cancel=None):
+    """Same as above without a progress bar (used when several episodes run at once)."""
+    err = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+        with ACTIVE_LOCK:
+            ACTIVE.add(p)
+        try:
+            while True:
+                try:
+                    p.wait(timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is not None and cancel.is_set():
+                        p.terminate()
+                        p.wait()
+                        raise Cancelled()
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE.discard(p)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        if p.returncode != 0:
+            err.seek(0)
+            raise RuntimeError(err.read().strip() or f"ffmpeg exited with code {p.returncode}")
+    finally:
+        err.close()
+
+
+# ——— Automatic lookup: session, selection, signed link ————————————————————
+def is_blank_or_redacted(value):
+    return not value or "redacted" in value.lower()
+
+
+def build_session(got, token, pin):
+    headers = {
+        "Authorization": token,
+        "X-Experience-Name": got.get("x-experience-name", "Adventures In Odyssey"),
+        "Accept": "*/*",
+        "Origin": APP_ORIGIN,
+        "Referer": APP_ORIGIN + "/",
+        "User-Agent": got.get("user-agent", "Mozilla/5.0"),
+    }
+    if got.get("x-viewer-id"):
+        headers["X-VIEWER-ID"] = got["x-viewer-id"]
+    if pin:
+        headers["X-PIN"] = pin
+    return headers
+
+
+def prompt_session(reason):
+    """Ask for a cURL (any request to the Club API). Returns a headers dict, or None if skipped."""
+    print(reason)
+    print("In browser: app.adventuresinodyssey.com > DevTools > Network > right-click a request to fotf.my.site.com >")
+    print("Copy > Copy as cURL (Windows). Paste here, then press Enter twice (Enter alone to skip).")
+    lines = []
+    while True:
+        line = input()
+        if not line.strip():
+            break
+        if line.strip().lower() == "q":
+            print("Exiting.")
+            sys.exit(0)
+        lines.append(line)
+    return session_from_lines(lines, interactive=True)
+
+
+def session_from_lines(lines, interactive=True):
+    """Build a session from a pasted cURL. interactive=False never asks questions."""
+    if not lines:
+        return None
+    item = parse_curl(lines)
+    if not item:
+        bad("No request found in pasted content")
+        return None
+    got = {}
+    for h in item["headers"]:
+        if ":" in h:
+            k, v = h.split(":", 1)
+            got[k.strip().lower()] = v.strip()
+    token, pin = got.get("authorization"), got.get("x-pin")
+    if is_blank_or_redacted(token) and not interactive:
+        bad("The Authorization header is missing or redacted in that cURL.")
+        return None
+    if is_blank_or_redacted(token):
+        warn("The Authorization value is missing, or reads 'redacted'. Follow steps:")
+        print("  DevTools > Network > click the request > Headers > Request Headers > Authorization.")
+        print("  Select the value (it starts with 'Bearer ') and copy it.")
+        token = input("Authorization value (Enter to cancel): ").strip()
+        if not token:
+            return None
+        if not token.lower().startswith("bearer "):
+            token = "Bearer " + token
+    if is_blank_or_redacted(pin):
+        pin = input("Profile PIN (Enter if your profile has none): ").strip() if interactive else ""
+    if not got.get("x-viewer-id"):
+        warn("No X-VIEWER-ID header found; the Club may refuse the requests.")
+    good("Session ready.")
+    return build_session(got, token, pin)
+
+
+AUDIO_ACCEPT = "audio/webm,audio/ogg,audio/wav,audio/*;q=0.9,application/ogg;q=0.7,video/*;q=0.6,*/*;q=0.5"
+
+
+def media_headers(user_agent, byte_range="bytes=0-"):
+    """The headers the Club's own web player sends when it fetches an audio file."""
+    return [f"User-Agent: {user_agent}", f"Accept: {AUDIO_ACCEPT}", "Accept-Language: en-US,en;q=0.9",
+            f"Range: {byte_range}", f"Referer: {APP_ORIGIN}/", "Sec-Fetch-Dest: audio",
+            "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Site: same-site", "Accept-Encoding: identity",
+            "Priority: u=4", "Pragma: no-cache", "Cache-Control: no-cache"]
+
+
+LOGIN_HEADERS = {"authorization", "x-pin", "x-viewer-id"}
+
+
+def api_get_content(session, content_id, full=False, signed_in=True, cancel=None):
+    params = ("tag=true&series=true&recommendations=true&player=true&parent=true" if full
+              else "player=true")
+    headers = session if signed_in else {k: v for k, v in session.items() if k.lower() not in LOGIN_HEADERS}
+    result = None, "no answer"
+    for attempt in range(2):                         # one retry for a network hiccup or a server error
+        API_GATE.wait(cancel)                        # every request is spaced, not only the first per episode
+        if cancel is not None and cancel.is_set():
+            return None, "cancelled"
+        req = urllib.request.Request(f"{API_BASE}/content/{content_id}?{params}", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8")), 200
+        except urllib.error.HTTPError as e:
+            result = None, e.code
+            if e.code < 500:
+                return result
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError) as e:
+            result = None, str(e)
+    return result
+
+
+def is_signed(url):
+    return "Signature" in parse_qs(urlparse(url).query)
+
+
+def host_allowed(url):
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == d or host.endswith("." + d) for d in ALLOWED_MEDIA_DOMAINS), host
+
+
+def get_signed_url(session, rec, cancel=None):
+    """Ask the Club for this episode's signed download link. Returns (url, problem)."""
+    problem = "nourl"
+    for full in (False, True):          # short request first, then the parameters the app itself sends
+        data, status = api_get_content(session, rec["id"], full=full, cancel=cancel)
+        if status == "cancelled":
+            return None, "cancelled"
+        if status in (401, 403):
+            return None, "auth"
+        if status == 429:
+            return None, "rate"
+        if status == 404:
+            return None, "missing"
+        if status != 200 or not data:
+            return None, f"error: {status}"
+        url = data.get("download_url")
+        if not url:
+            problem = "nourl"
+            continue
+        ok, host = host_allowed(url)
+        if not ok:
+            return None, f"unexpected host {host}"
+        if is_signed(url):
+            return url, None
+        problem = "unsigned"            # the Club answered without treating us as a signed-in member
+    return None, problem
+
+
+def describe_lookup(data, status):
+    """One safe line about an API answer (never prints tokens or signatures)."""
+    if status != 200 or not data:
+        return f"HTTP {status}", "-", "-", ""
+    url = data.get("download_url")
+    if not url:
+        return "HTTP 200", "no", "-", ""
+    exp = url_expiry(url)
+    when = datetime.fromtimestamp(exp).strftime("%Y-%m-%d %H:%M") if exp else ""
+    return "HTTP 200", "yes", "yes" if is_signed(url) else "no", when
+
+
+def diagnose(session, rec):
+    """Compare the API's answers for one episode. Prints nothing secret; safe to share."""
+    print(f"\nDiagnostic for #{rec['number']}{rec.get('suffix', '')} \"{rec['title']}\" (id {rec['id']})")
+    print(f"  {'request':34s} {'result':9s} {'link':5s} {'signed':7s} expires")
+    last = None
+    for label, full, signed_in in (("signed in, short request", False, True),
+                                   ("signed in, app's full request", True, True),
+                                   ("no login headers, full request", True, False)):
+        data, status = api_get_content(session, rec["id"], full=full, signed_in=signed_in)
+        result, has, signed, when = describe_lookup(data, status)
+        print(f"  {label:34s} {result:9s} {has:5s} {signed:7s} {when}")
+        if data and signed_in:
+            last = data
+    if last:
+        print("  media_format:", last.get("media_format"), "| media_variant:", last.get("media_variant"))
+        print("  allowedActions:", (last.get("metadata") or {}).get("allowedActions"))
+        url = last.get("download_url") or ""
+        print("  download path:", "..." + urlparse(url).path[-60:] if url else "(none)")
+        if url and is_signed(url) and host_allowed(url)[0]:
+            print("  media host, one byte requested three ways:")
+            for label, result in probe_variants(url, session.get("User-Agent", "Mozilla/5.0")):
+                print(f"    {label:24s} {result}")
+
+
+def probe_media(url, headers):
+    """Request one byte with the given headers. Returns a safe one-line summary."""
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return f"HTTP {resp.status}"
+    except urllib.error.HTTPError as e:
+        hdrs = {k.lower(): v for k, v in e.headers.items()}
+        keep = {k: hdrs[k] for k in ("server", "x-cache", "www-authenticate") if k in hdrs}
+        try:
+            body = e.read(200).decode("utf-8", errors="replace").strip().replace("\n", " ")
+        except Exception:
+            body = ""
+        return f"HTTP {e.code} {keep} {('body: ' + repr(body)) if body else ''}".strip()
+    except (urllib.error.URLError, TimeoutError) as e:
+        return f"network error: {e}"
+
+
+def probe_variants(url, user_agent):
+    """Try the media link three ways to see which headers the media host cares about."""
+    full = {}
+    for h in media_headers(user_agent, byte_range="bytes=0-0"):
+        k, v = h.split(":", 1)
+        full[k.strip()] = v.strip()
+    variants = [
+        ("no extra headers", {"User-Agent": "curl/8.4.0", "Range": "bytes=0-0"}),
+        ("browser UA + Referer", {"User-Agent": user_agent, "Referer": APP_ORIGIN + "/", "Range": "bytes=0-0"}),
+        ("full player headers", full),
+    ]
+    return [(label, probe_media(url, hdrs)) for label, hdrs in variants]
+
+
+# ——— Search: turns what a person types into catalog records ——————————————————
+STOP_WORDS = {"a", "an", "the", "of", "and", "in", "on", "at", "to", "for", "with", "is", "it", "my", "me", "collection"}
+NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen".split())}
+TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+              "ninety": 90}
+RANGE_WORDS = {"to", "through", "thru", "until"}
+NOISE_PHRASES = re.compile(r"\b(?:adventures in odyssey|odyssey club|aio club|aioc|aio)\b")
+LEAD_FILLER = re.compile(
+    r"^(?:(?:please|can you|could you|i want|i would like|id like|download|get|grab|find|search for|search|"
+    r"show me|show|give me|me)\s+)+")
+NUMBERISH = re.compile(r"#?(\d{1,4})([a-z]?)")
+GROUP_KEYWORDS = {"album", "albums", "alb", "club", "season", "seasons", "cs"}
+GLUED_GROUP = re.compile(r"(album|alb|club|season|seasons|cs)(\d+)")
+GROUP_LIST = re.compile(r"\b(albums|seasons|club seasons|clubs)\s+(\d+(?:\s*(?:,|and|&)\s*\d+)+)", re.I)
+# Extra names people use for the special collections (matched by a word in the collection's title).
+SPECIAL_ALIASES = [
+    ("portraits", ["fp"]),
+    ("truth", ["ttc", "tc", "truth chronicles"]),
+    ("harley", ["harley", "officer harley", "ohc"]),
+    ("dariens", ["darien", "dariens rise", "passages", "pdr"]),
+]
+
+
+def fold(text):
+    """Lowercase, no accents or punctuation, apostrophes removed: "Whit's End!" -> "whits end"."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = text.lower().replace("&", " and ")
+    text = re.sub(r"[‘’'`]", "", text)
+    text = re.sub(r"(?<=\d)\s*[-–—]\s*(?=#?\d)", " to ", text)
+    text = re.sub(r"(?<=\d)\.\.+(?=\d)", " to ", text)
+    return " ".join(re.sub(r"[^a-z0-9#]+", " ", text).split())
+
+
+def stem(w):
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss") and not w.isdigit():
+        return w[:-1]
+    return w
+
+
+def content_stems(words):
+    return [stem(w) for w in words if w not in STOP_WORDS] or [stem(w) for w in words]
+
+
+def has_content(words):
+    return any(w not in STOP_WORDS for w in words)
+
+
+def series_key(title):
+    """'Unsinkable, Part 1 of 2' and 'Unsinkable, Part 2 of 2' share one key."""
+    return fold(re.sub(r",?\s*\(?parts?\s+\d+(?:\s*(?:and|&|-)\s*\d+)?\s+of\s+\d+\)?.*$", "", title, flags=re.I))
+
+
+def expand_group_lists(text):
+    """'albums 5, 6' and 'club seasons 3, 4, 5' -> 'albums 5 and 6' (a comma after a plural means a list)."""
+    return GROUP_LIST.sub(lambda m: m.group(1) + " " + re.sub(r"\s*[,&]\s*", " and ", m.group(2)), text)
+
+
+def rec_line(rec):
+    number = f"#{rec['number']:04d}{rec.get('suffix') or ''}" if rec.get("number") is not None else "-"
+    return f"{number:<7} {rec['title']}  [{album_tag(rec.get('collection')) or '?'}]"
+
+
+def build_collections(episodes):
+    """One entry per album, Club season and special collection, with the names people may call it."""
+    seen = {}
+    for e in episodes:
+        c = e.get("collection")
+        if c:
+            key = (c.get("kind"), c.get("number"), c.get("title"))
+            seen.setdefault(key, {"key": key, "kind": c.get("kind"), "number": c.get("number"),
+                                  "title": c.get("title"), "label": album_tag(c), "names": []})
+    for col in seen.values():
+        if not col["title"] or col["kind"] == "club_season":
+            continue
+        toks = [t for t in fold(col["title"]).split() if t != "collection"]
+        names = [tuple(stem(t) for t in toks if t not in STOP_WORDS) or tuple(stem(t) for t in toks)]
+        if col["kind"] == "special":
+            for trigger, extras in SPECIAL_ALIASES:
+                if trigger in toks:
+                    names += [tuple(stem(t) for t in fold(a).split()) for a in extras]
+            if len(toks) >= 2:
+                names.append((("".join(t[0] for t in toks)),))
+        col["names"] = [n for n in names if n]
+    return list(seen.values())
+
+
+def match_named_collections(toks, catalog):
+    """Collections whose whole name appears in the words ('heroes', 'family portraits', 'ttc').
+    Returns (collections, the words that are left over)."""
+    have = set(content_stems(toks))
+    hits = []
+    for col in catalog["collections"]:
+        best = None
+        for name in col["names"]:
+            if set(name) <= have and (best is None or len(name) > len(best)):
+                best = name
+        if best:
+            hits.append((col, best))
+    keep = [(c, b) for c, b in hits if not any(set(b) < set(b2) for _, b2 in hits)]
+    consumed = set().union(*[set(b) for _, b in keep]) if keep else set()
+    left = [t for t in toks if stem(t) not in consumed]
+    return [c for c, _ in keep], left
+
+
+class Term:
+    """What one typed term turned into."""
+
+    def __init__(self):
+        self.records, self.notes, self.unknown = [], [], []
+        self.ask = False            # several possible matches: let the person choose
+        self.closest = False        # nothing matched exactly; these are the nearest titles
+        self.definite = False       # the structure was clear (an album, season or number) but nothing is there
+        self.skipped_bonus = 0
+
+
+def parse_query(text, catalog, strip=True, use_named=True):
+    """Split a typed term into structure (albums, seasons, numbers, flags) and leftover title words."""
+    folded = fold(text)
+    if strip:
+        folded = LEAD_FILLER.sub("", NOISE_PHRASES.sub(" ", folded)).strip()
+    toks = []
+    parts = folded.split()
+    for idx, t in enumerate(parts):
+        if idx + 1 < len(parts) and parts[idx + 1].isdigit() and t not in GROUP_KEYWORDS and t.isalpha() and len(t) >= 4:
+            near = difflib.get_close_matches(t, ["album", "albums", "season", "seasons", "club"], n=1, cutoff=0.8)
+            t = near[0] if near else t              # "albm 57", "seaon 7"
+        m = GLUED_GROUP.fullmatch(t)
+        toks.extend(m.groups() if m else [t])
+    named = []
+    if use_named and toks:
+        named, toks = match_named_collections(toks, catalog)
+    limits = catalog["limits"]
+    n = len(toks)
+    P = {"groups": [], "named": named, "hints": set(), "numbers": [], "epnums": [], "tracks": [],
+         "words": [], "bonus_only": False, "include_bonus": False}
+
+    def num_at(k):
+        if k >= n:
+            return None
+        t = toks[k]
+        if t.isdigit():
+            return int(t), k + 1
+        if t in NUMBER_WORDS:
+            return NUMBER_WORDS[t], k + 1
+        if t in TENS_WORDS:
+            if k + 1 < n and toks[k + 1] in NUMBER_WORDS and 1 <= NUMBER_WORDS[toks[k + 1]] <= 9:
+                return TENS_WORDS[t] + NUMBER_WORDS[toks[k + 1]], k + 2
+            return TENS_WORDS[t], k + 1
+        return None
+
+    def num_list(k, allow_and, cap=None):
+        vals = []
+        while True:
+            a = num_at(k)
+            if not a or (vals and cap is not None and a[0] > cap):
+                break
+            lo, k = a
+            if k < n and toks[k] in RANGE_WORDS and num_at(k + 1):
+                hi, k = num_at(k + 1)
+                a_, b_ = min(lo, hi), max(lo, hi)
+                vals.extend(range(a_, min(b_, a_ + 2000) + 1))
+            else:
+                vals.append(lo)
+            if allow_and and k + 1 < n and toks[k] == "and" and num_at(k + 1):
+                k += 1
+                continue
+            break
+        return vals, k
+
+    i = 0
+    while i < n:
+        t = toks[i]
+        kind, j = None, i + 1
+        if t in ("album", "albums", "alb"):
+            kind = "album"
+        elif t == "club":
+            kind = "club_season"
+            if j < n and toks[j] in ("season", "seasons"):
+                j += 1
+        elif t in ("season", "seasons", "cs"):
+            kind = "club_season"
+        if kind:
+            k = j + 1 if j < n and toks[j] in ("number", "no", "num", "#") else j
+            vals, k2 = num_list(k, True, cap=limits.get(kind))
+            if vals:
+                P["groups"] += [(kind, v) for v in vals]
+                i = k2
+                continue
+            if t in ("season", "seasons"):          # plain word (e.g. a title), not a Club season
+                P["words"].append(t)
+            else:
+                P["hints"].add(kind)                # "club cars trains": only look inside Club seasons
+            i = j
+            continue
+        if t in ("bonus", "bonuses", "extras", "extra"):
+            if i > 0 and toks[i - 1] in ("with", "plus", "including", "incl", "and", "all"):
+                P["include_bonus"] = True
+            else:
+                P["bonus_only"] = True
+            i += 1
+            continue
+        if t in ("everything", "complete"):
+            P["include_bonus"] = True
+            i += 1
+            continue
+        if t in ("episode", "episodes", "ep", "eps", "track", "number", "no", "num", "#"):
+            k = i + 1
+            if k < n and toks[k] in ("number", "no", "num", "#"):
+                k += 1
+            vals, k2 = num_list(k, False)
+            if vals:
+                P["tracks" if t == "track" else "epnums"].append(vals)
+                i = k2
+                continue
+            if t in ("episode", "episodes", "ep", "eps", "track", "#"):
+                i += 1
+                continue                              # the word alone means nothing
+        if t in ("part", "parts"):                    # "part 2 of 3": the digits belong to the title
+            P["words"].append(t)
+            i += 1
+            while i < n and (toks[i].isdigit() or (toks[i] in ("and", "of") and i + 1 < n and toks[i + 1].isdigit())):
+                P["words"].append(toks[i])
+                i += 1
+            continue
+        m = NUMBERISH.fullmatch(t)
+        if m and not t.endswith(("th", "st", "nd", "rd")):
+            num, suf = int(m.group(1)), m.group(2)
+            end = NUMBERISH.fullmatch(toks[i + 2]) if i + 2 < n and toks[i + 1] in RANGE_WORDS else None
+            if end:
+                (lo, lo_suf), (hi, hi_suf) = sorted([(num, suf), (int(end.group(1)), end.group(2))])
+                P["numbers"].append(("range", lo, hi, lo_suf, hi_suf))
+                i += 3
+                continue
+            P["numbers"].append(("one", num, suf))
+            i += 1
+            continue
+        P["words"].append(t)
+        i += 1
+    if P["groups"] or named:                       # "all of club season 7"
+        P["words"] = [w for w in P["words"] if w != "all"]
+    return P
+
+
+def _score_pool(pool, need, phrase):
+    """Records whose title contains every needed word (whole words score higher than word starts)."""
+    hits = []
+    for rec in pool:
+        ix = rec["_ix"]
+        score = 0
+        for w in need:
+            if w in ix["stemset"]:
+                score += 3
+            elif len(w) >= 3 and w.isalpha() and any(t.startswith(w) for t in ix["stems"]):
+                score += 1
+            else:
+                score = None
+                break
+        if score is None:
+            continue
+        if phrase and ix["phrase"] == phrase:
+            score += 100
+        elif phrase and f" {phrase} " in f" {ix['phrase']} ":
+            score += 40
+        elif phrase and phrase in ix["phrase"]:
+            score += 20
+        if phrase and ix["phrase"].startswith(phrase):
+            score += 10
+        if not is_bonus_rec(rec):
+            score += 2
+        hits.append((score, rec))
+    hits.sort(key=lambda h: (-h[0], h[1]["number"] if h[1]["number"] is not None else 99999,
+                             h[1].get("suffix") or "", h[1]["title"]))
+    return hits
+
+
+def title_search(pool, words, catalog, term):
+    """Title words -> scored hits. Repairs obvious typos if nothing matches as typed."""
+    pairs = [(w, stem(w)) for w in words if w not in STOP_WORDS] or [(w, stem(w)) for w in words]
+    phrase = " ".join(words)
+    hits = _score_pool(pool, [s for _, s in pairs], phrase)
+    if hits:
+        return hits
+    vocab = catalog["vocab"]
+    fixed, changed = [], []
+    for orig, s in pairs:
+        if s in vocab or (len(s) >= 3 and s.isalpha() and any(v.startswith(s) for v in vocab)):
+            fixed.append(s)
+            continue
+        near = difflib.get_close_matches(s, catalog["vocab_list"], n=1, cutoff=0.78)
+        fixed.append(near[0] if near else s)
+        if near:
+            changed.append((orig, near[0]))
+    if changed:
+        hits = _score_pool(pool, fixed, phrase)
+        if hits:
+            term.notes.append("Interpreted " + ", ".join(f"'{a}' as '{b}'" for a, b in changed))
+            return hits
+    return []
+
+
+def closest_titles(pool, words, limit=8):
+    phrase = " ".join(words)
+    need = set(content_stems(words))
+    ranked = []
+    for rec in pool:
+        ix = rec["_ix"]
+        ratio = difflib.SequenceMatcher(None, phrase, ix["phrase"]).ratio()
+        overlap = len(need & ix["stemset"]) / max(1, len(need))
+        ranked.append((max(ratio, 0.5 * ratio + 0.5 * overlap), rec))
+    ranked.sort(key=lambda r: -r[0])
+    return [r for s, r in ranked[:limit] if s >= 0.5]
+
+
+def decide(hits, term):
+    """Pick automatically when the match is clear; otherwise let the person choose."""
+    recs = [r for _, r in hits]
+    if len(recs) == 1:
+        term.records = recs
+        return
+    same_place = len({(r.get("collection") or {}).get("title") or (r.get("collection") or {}).get("number")
+                      for r in recs}) == 1
+    if same_place and len({series_key(r["title"]) for r in recs}) == 1:
+        term.records = sorted(recs, key=lambda r: ((r.get("collection") or {}).get("track") or 0,
+                                                   r["number"] if r["number"] is not None else 99999))
+        term.notes.append(f"Found all {len(recs)} parts of \"{recs[0]['title'].split(', Part')[0]}\".")
+        return
+    if hits[0][0] >= 100 and hits[1][0] < 100:
+        term.records = [recs[0]]
+        return
+    term.records, term.ask = recs, True
+
+
+def _search_term(text, catalog, strip, use_named):
+    P = parse_query(text, catalog, strip, use_named)
+    T = Term()
+    records = catalog["records"]
+    words = P["words"]
+    named = P["named"]
+    content = has_content(words)
+    has_groups = bool(P["groups"] or named)
+
+    def group_index(rec):
+        c = rec.get("collection") or {}
+        for gi, (kind, num) in enumerate(P["groups"]):
+            if c.get("kind") == kind and c.get("number") == num:
+                return gi
+        for gi, col in enumerate(named):
+            if (c.get("kind"), c.get("number"), c.get("title")) == col["key"]:
+                return len(P["groups"]) + gi
+        return None
+
+    def hint_ok(rec):
+        return not P["hints"] or (rec.get("collection") or {}).get("kind") in P["hints"]
+
+    # "season 7 episode 3" = the third episode of the season; otherwise "episode 891" is a catalog number
+    refs = list(P["numbers"])
+    tracks = [v for vals in P["tracks"] for v in vals]
+    for vals in P["epnums"]:
+        in_group = [r for r in records if group_index(r) is not None and (r.get("collection") or {}).get("main_track")
+                    in vals] if has_groups else []
+        if in_group:
+            tracks += vals
+        else:
+            refs += [("one", v, "") for v in vals]
+    if tracks and not has_groups:
+        T.unknown.append("track " + ", ".join(map(str, tracks)) + " (say which album or season)")
+        return T
+
+    if refs:
+        found = []
+        for ref in refs:
+            if ref[0] == "range":
+                lo, hi, lo_suf, hi_suf = ref[1:]
+
+                def within(r):               # a lettered end (167a) starts or stops partway through that number
+                    num, suf = r["number"], r.get("suffix") or ""
+                    return lo <= num <= hi and not (lo_suf and num == lo and suf < lo_suf) \
+                        and not (hi_suf and num == hi and suf > hi_suf)
+
+                span = [r for r in catalog["sorted_main"] if within(r)]
+                for (num, suf), recs in sorted(catalog["by_number"].items()):     # the lettered items at the ends
+                    if suf and ((lo_suf and num == lo) or (hi_suf and num == hi)):
+                        span += [r for r in recs if within(r) and r not in span]
+                for num, suf in ((lo, lo_suf), (hi, hi_suf)):
+                    if suf and (num, suf) not in catalog["by_number"]:
+                        T.unknown.append(f"#{num}{suf} (not in the catalog)")
+                span.sort(key=lambda r: (r["number"], r.get("suffix") or ""))
+                have = {r["number"] for r in span}
+                missing = [x for x in range(lo, hi + 1) if x not in have]
+                moved = [x for x in missing if (x, "") in catalog["aliases"]]
+                missing = [x for x in missing if x not in moved]
+                if moved:
+                    for x in moved:
+                        span.append(catalog["aliases"][(x, "")])
+                    span.sort(key=lambda r: r["number"])
+                    T.notes.append("; ".join(f"#{x} is part of #{catalog['aliases'][(x, '')]['number']}" for x in moved))
+                if missing:
+                    T.notes.append("Not in the catalog: " + ", ".join(f"#{x}" for x in missing[:20])
+                                   + (" ..." if len(missing) > 20 else ""))
+                if not span:
+                    T.unknown.append(f"#{lo}-{hi} (nothing in that range)")
+                found += span
+            else:
+                num, suf = ref[1], ref[2]
+                recs = catalog["by_number"].get((num, suf))
+                if recs:
+                    found += recs
+                elif not suf and (num, "") in catalog["aliases"]:
+                    rec = catalog["aliases"][(num, "")]
+                    found.append(rec)
+                    T.notes.append(f"#{num} is part of #{rec['number']} (\"{rec['title']}\").")
+                elif num > catalog["max_number"]:
+                    T.unknown.append(f"#{num}{suf} (newer than this catalog, which ends at #{catalog['max_number']})")
+                else:
+                    T.unknown.append(f"#{num}{suf} (not in the catalog)")
+        if has_groups:
+            scoped = [r for r in found if group_index(r) is not None]
+            plain = [ref[1] for ref in refs if ref[0] == "one" and not ref[2]]
+            if not scoped and plain:                 # "ttc 3", "album 57 5": the 3rd / 5th one of that collection
+                alt = [r for r in records if group_index(r) is not None
+                       and (r.get("collection") or {}).get("main_track") in plain]
+                if alt:
+                    scoped = sorted(alt, key=lambda r: (group_index(r), r["collection"].get("track") or 0))
+                    T.unknown = [u for u in T.unknown if not u.startswith("#")]
+                    T.notes.append("Read " + ", ".join(map(str, plain)) + " as the episode's position in that album or season.")
+            if found and not scoped:
+                T.unknown.append(" ".join(f"#{r['number']}{r.get('suffix') or ''}" for r in found[:5]) + " (not in that album or season)")
+            found = scoped
+            T.definite = True
+        found = [r for r in found if hint_ok(r)]
+        if found and content:
+            kept = [r for _, r in title_search(found, words, catalog, T)]
+            if kept:
+                found = kept
+            else:
+                T.notes.append("The title words did not match that number; using the number.")
+        T.records = found
+        T.definite = not found
+        return T
+
+    if has_groups:
+        pool = [r for r in records if group_index(r) is not None and hint_ok(r)]
+        if tracks:
+            pool = [r for r in pool if (r["collection"].get("main_track") or 0) in tracks]
+        pool.sort(key=lambda r: (group_index(r), r["collection"].get("track") or 0))
+        if not pool:
+            T.unknown.append(text.strip() + " (nothing there)")
+            T.definite = True
+            return T
+        if content:
+            hits = title_search(pool, words, catalog, T)
+            if P["bonus_only"]:
+                hits = [h for h in hits if is_bonus_rec(h[1])]
+            if hits:
+                decide(hits, T)
+            elif named and not P["groups"]:
+                return T                                    # let the caller retry without the collection name
+            else:
+                T.unknown.append(text.strip() + " (no matching title there)")
+                T.definite = True
+            return T
+        if P["bonus_only"]:
+            T.records = [r for r in pool if is_bonus_rec(r)]
+        elif P["include_bonus"]:
+            T.records = pool
+        else:
+            T.records = [r for r in pool if not is_bonus_rec(r)]
+            T.skipped_bonus = len(pool) - len(T.records)
+        if not T.records:
+            T.unknown.append(text.strip() + (" (no bonus items there)" if P["bonus_only"] else " (nothing there)"))
+            T.definite = True
+        return T
+
+    pool = [r for r in records if hint_ok(r) and (not P["bonus_only"] or is_bonus_rec(r))]
+    if not words:
+        if P["hints"] or P["bonus_only"]:
+            T.unknown.append(text.strip() + " (which album or season? e.g. 'club season 7', 'album 57')")
+        return T
+    hits = title_search(pool, words, catalog, T)
+    if hits:
+        decide(hits, T)
+        return T
+    near = closest_titles(pool, words)
+    if near:
+        T.records, T.ask, T.closest = near, True, True
+    return T
+
+
+def search_term(text, catalog):
+    """One typed term -> Term. Retries more loosely when the first reading finds nothing."""
+    first = None
+    for strip, use_named in ((True, True), (True, False), (False, True), (False, False)):
+        t = _search_term(text, catalog, strip, use_named)
+        if first is None:
+            first = t
+        if (t.records and not t.closest) or (t.definite and not t.records):
+            return t
+    for strip, use_named in ((True, True), (True, False), (False, True), (False, False)):
+        t = _search_term(text, catalog, strip, use_named)
+        if t.records:
+            return t
+    if not first.unknown:
+        first.unknown.append(text.strip())
+    return first
+
+
+class Selection:
+    """The result of parsing what the person typed: parts in order, plus what could not be found."""
+
+    def __init__(self):
+        self.parts = []          # ("recs", [records])  or  ("ask", term, [records], closest)
+        self.unknown, self.notes = [], []
+        self.skipped_bonus = 0
+
+
+# ——— Pasted links: https://app.adventuresinodyssey.com/content/<id> ————————————————
+LINK_RE = re.compile(r"https?://[^\s,;]+", re.I)
+CONTENT_ID_IN_URL = re.compile(r"/content/([A-Za-z0-9]{15,18})(?![A-Za-z0-9])")
+BARE_ID = re.compile(r"(?<![A-Za-z0-9])(a35[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?)(?![A-Za-z0-9])")
+
+
+JOINERS = re.compile(r"^\s*(?:(?:and|plus|then|also|&|\+)(?:\s+|$))+|(?:\s+(?:and|plus|then|also|&|\+))+\s*$", re.I)
+
+
+def split_links(text):
+    """Pull pasted episode links and bare content ids out of what was typed.
+    Returns (the rest of the text, [("id", content_id) or ("url", url)])."""
+    found = []
+
+    def take_url(m):
+        url = m.group(0).rstrip(".)>\"'")
+        cid = CONTENT_ID_IN_URL.search(url)
+        found.append(("id", cid.group(1)) if cid else ("url", url))
+        return " "
+
+    def take_id(m):
+        found.append(("id", m.group(1)))
+        return " "
+
+    return BARE_ID.sub(take_id, LINK_RE.sub(take_url, text)), found
+
+
+def strip_joiners(text):
+    """Drop words such as "and" that are left over once the pasted links are taken out of a line."""
+    terms = (JOINERS.sub("", t).strip() for t in re.split(r"[,;\n]+", text))
+    return ", ".join(t for t in terms if t)
+
+
+def record_from_live(data, content_id):
+    """A catalog-style record built from the Club's own answer, for an episode the catalog does not have."""
+    short = clean_text(data.get("short_name"))
+    m = re.match(r"^#\s*(\d{1,4})([a-z]?)\s*:\s*(.*)$", short)
+    number, suffix = (int(m.group(1)), m.group(2)) if m else (None, "")
+    title = clean_text(data.get("name")) or (m.group(3) if m else short) or content_id
+    album, col = clean_text(data.get("album_name")), None
+    if album:
+        season, numbered = re.fullmatch(r"(?i)season\s+(\d+)", album), re.fullmatch(r"#\s*(\d+)\s*:\s*(.+)", album)
+        season = season or CLUB_HALF_NAME.search(album)          # "#68 ½: Club Season 7" is a season, not an album
+        if season:
+            kind, num, ctitle = "club_season", int(season.group(1)), None
+        elif numbered:
+            kind, num, ctitle = "album", int(numbered.group(1)), numbered.group(2)
+        else:
+            kind, num, ctitle = "other", None, album
+        col = {"kind": kind, "number": num, "title": ctitle, "track": None, "track_total": None,
+               "main_track": None, "main_track_total": None}
+    medium = data.get("thumbnail_medium") or data.get("thumbnail_large") or data.get("thumbnail_small") or ""
+    path = unquote(urlparse(data.get("download_url") or "").path).lstrip("/")
+    return {"number": number, "suffix": suffix, "title": title,
+            "media": "video" if (data.get("type") or "").lower() == "video" else "audio",
+            "audio_path": path or f"live:{content_id}", "id": data.get("id") or content_id,
+            "cover_small": encode_url(data.get("thumbnail_small") or medium), "cover_medium": encode_url(medium),
+            "cover": encode_url(medium), "bonus": bool(suffix) or title.upper().startswith("BONUS"),
+            "collection": col}
+
+
+def live_lookup(content_id, session, sel):
+    """Ask the Club about an episode the catalog does not have. Returns a record or None."""
+    if not session or "_dry_run" in session:
+        sel.unknown.append(f"{content_id} (not in the catalog; paste a session so it can be looked up live)")
+        return None
+    data, status = api_get_content(session, content_id, full=False)
+    if status in (401, 403):
+        sel.unknown.append(f"{content_id} (the Club did not accept the session; type s to paste a new one)")
+        return None
+    if status != 200 or not data:
+        sel.unknown.append(f"{content_id} (the Club has no episode with that id: {status})")
+        return None
+    rec = record_from_live(data, content_id)
+    where = collection_folder(rec) or "the download folder itself"
+    sel.notes.append(f"Not in the catalog, so looked up live: {describe(rec)} \"{rec['title']}\". "
+                     f"It will be saved in {where}; type refresh to add newer episodes to the catalog.")
+    return rec
+
+
+def resolve_links(found, catalog, session, sel):
+    """Turn pasted links and ids into records (the catalog first, then a live lookup)."""
+    recs = []
+    for kind, value in found:
+        rec = None
+        if kind == "id":
+            if not value.startswith("a35"):
+                sel.unknown.append(f"{value} (that is not an episode link; album and list pages are not supported)")
+                continue
+            rec = catalog["by_id"].get(value) or catalog["by_id15"].get(value[:15])
+            if rec:
+                sel.notes.append(f"Link matched {describe(rec)} \"{rec['title']}\".")
+            else:
+                rec = live_lookup(value, session, sel)
+        else:
+            rec = find_record(catalog, value)
+            if rec:
+                sel.notes.append(f"Link matched {describe(rec)} \"{rec['title']}\".")
+            else:
+                sel.unknown.append(f"{value.split('?')[0][:70]} (link not recognised; use an episode link from the app)")
+        if rec and not any(r["audio_path"] == rec["audio_path"] for r in recs):
+            recs.append(rec)
+    return recs
+
+
+def parse_selection(text, catalog, force_menu=False, session=None):
+    """'891, 886-897, club season 7, album 57 heroes, cars trains, 731a, <episode link>' -> Selection.
+    `session` is only needed for links to episodes the catalog does not have."""
+    sel = Selection()
+    text, found = split_links(text)
+    if found:
+        text = strip_joiners(text)
+        linked = resolve_links(found, catalog, session, sel)
+        if linked:
+            sel.parts.append(("recs", linked))
+        if not text.strip(" ,;\n\t"):
+            return sel
+    text = expand_group_lists(text)
+    whole = fold(text)
+    if re.search(r"[,;\n]", text) and len(whole.split()) >= 3 and \
+            any(whole in r["_ix"]["phrase"] for r in catalog["records"]):
+        terms = [text]                                    # one title that contains a comma
+    else:
+        terms = [t.strip() for t in re.split(r"[,;\n]+", text) if t.strip()]
+    prev_group = None
+    for term in terms:
+        t = search_term(term, catalog)
+        bare = re.fullmatch(r"#?(\d{1,3})", term.strip())
+        if prev_group and bare and not term.strip().startswith("#") and int(bare.group(1)) <= catalog["limits"].get(prev_group, 0):
+            sel.notes.append(f"Read '{term.strip()}' as episode #{term.strip()}. For a season or album, type it with its name, "
+                             f"e.g. 'club season {term.strip()}', or 'albums 5, 6'.")
+        prev_group = None
+        for kind in ("album", "club_season"):
+            if re.search(r"\b(album|alb)\b" if kind == "album" else r"\b(club|season|cs)\b", term, re.I):
+                prev_group = kind
+        if not t.records and not t.ask:
+            pieces = [p for p in re.split(r"\s+(?:and|&|plus)\s+", term, flags=re.I) if p.strip()]
+            if len(pieces) > 1:
+                results = [search_term(p, catalog) for p in pieces]
+                if all(r.records for r in results):
+                    for r in results:
+                        add_term(sel, term, r, force_menu)
+                    continue
+        add_term(sel, term, t, force_menu)
+    return sel
+
+
+def add_term(sel, term, t, force_menu):
+    sel.unknown += t.unknown
+    sel.notes += t.notes
+    sel.skipped_bonus += t.skipped_bonus
+    if t.records:
+        if t.ask or force_menu:
+            sel.parts.append(("ask", term, t.records, t.closest))
+        else:
+            sel.parts.append(("recs", t.records))
+
+
+def resolve_parts(sel, chooser):
+    """Turn a Selection into a list of records, asking `chooser` about the unclear parts."""
+    chosen, seen = [], set()
+    for part in sel.parts:
+        recs = part[1] if part[0] == "recs" else chooser(part[1], part[2], part[3])
+        for r in recs:
+            if r["audio_path"] not in seen:
+                seen.add(r["audio_path"])
+                chosen.append(r)
+    return chosen
+
+
+MENU_LIMIT = 30
+
+
+def parse_picks(text, total):
+    picks = []
+    for part in re.split(r"[,\s]+", re.sub(r"\s*-\s*", "-", text.strip())):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)-(\d+)", part)
+        if m:
+            lo, hi = sorted((int(m.group(1)), int(m.group(2))))
+            picks += range(lo, hi + 1)
+        elif part.isdigit():
+            picks.append(int(part))
+        else:
+            return None
+    return picks if picks and all(1 <= p <= total for p in picks) else None
+
+
+def show_matches(term, matches, closest):
+    if closest:
+        warn(f"\nNo exact match for \"{term}\". Closest titles:")
+    else:
+        info(f"\n\"{term}\" matches {len(matches)}:")
+    for i, r in enumerate(matches[:MENU_LIMIT], 1):
+        info(f"  {i:>2}. {rec_line(r)}")
+    if len(matches) > MENU_LIMIT:
+        info(f"  ... and {len(matches) - MENU_LIMIT} more. Add a word or an album name to narrow it down.")
+
+
+def menu_choose(term, matches, closest=False):
+    """Let the person pick from several matches."""
+    show_matches(term, matches, closest)
+    shown = min(len(matches), MENU_LIMIT)
+    while True:
+        ans = input("Download which? (e.g. 1,3 or 2-5, 'all', Enter to skip): ").strip()
+        if not ans or ans.lower() in ("n", "no", "q", "skip"):
+            return []
+        if ans.lower() in ("all", "a", "*"):
+            return list(matches)
+        picks = parse_picks(ans, shown)
+        if picks:
+            return [matches[p - 1] for p in dict.fromkeys(picks)]
+        print(f"Please type numbers from 1 to {shown}, 'all', or press Enter to skip.")
+
+
+def list_only(term, matches, closest=False):
+    """Non-interactive chooser: show the matches and take none of them."""
+    show_matches(term, matches, closest)
+    warn("  (several matches; not downloading any. Make the search more specific.)")
+    return []
+
+
+def api_item(session, rec, cancel=None):
+    """Ask the Club for a signed link. Returns (item, problem)."""
+    url, problem = get_signed_url(session, rec, cancel)
+    if problem:
+        return None, problem
+    ua = session.get("User-Agent", "Mozilla/5.0")
+    return {"url": url, "headers": media_headers(ua), "cookie": None, "browser_headers": True}, None
+
+
+def show_media_probe(url, session):
+    info("Media host, one byte requested three ways:")
+    for label, result in probe_variants(url, session.get("User-Agent", "Mozilla/5.0")):
+        info(f"  {label:24s} {result}")
+
+
+def describe(rec):
+    return f"#{rec['number']}{rec.get('suffix', '')}" if rec.get("number") is not None else rec["title"]
+
+
+def target_path(rec, base_dir):
+    return Path(base_dir) / collection_folder(rec) / build_filename(rec)
+
+
+def run_single(rec, session, base_dir, want_cover, cache_dir, catalog):
+    """One episode on the main thread: full progress bars and prompts. Ctrl+C cancels."""
+    info(f"\n{os.path.join(collection_folder(rec), build_filename(rec))}")
+    try:
+        if target_path(rec, base_dir).exists() and not OPTIONS["overwrite"]:      # before any API call
+            if ask("That file already exists. Overwrite? (y/n): ", valid={"y", "n"}) == "n":
+                info("Skipped.")
+                return "skipped"
+        item, problem = api_item(session, rec)
+        if problem == "cancelled":
+            return "cancelled"
+        if problem in ("auth", "unsigned"):
+            return "auth"
+        if problem == "rate":
+            bad("The Club requested a rate limit (HTTP 429). Wait a while before trying again.")
+            return "rate"
+        if problem:
+            bad(f"Could not get a link for this episode ({problem}).")
+            return "failed"
+        status = process_item(item, base_dir, want_cover, cache_dir, catalog, rec=rec, exists_checked=True)
+        if status == "failed":
+            show_media_probe(item["url"], session)
+            if rec.get("number") is not None:
+                info(f"For the API side as well, type:  d {rec['number']}{rec.get('suffix', '')}")
+        return status
+    except KeyboardInterrupt:
+        terminate_active()
+        warn("\nCancelled.")
+        return "cancelled"
+    except Exception as e:                      # one bad episode must not stop the run
+        log_exception()
+        bad(f"Unexpected error: {e}")
+        return "failed"
+
+
+def run_parallel(recs, session, base_dir, want_cover, cache_dir, catalog, workers):
+    """Several episodes at once. No prompts: existing files are skipped and a missing cover is left out."""
+    total = len(recs)
+    cancel, stop_new = threading.Event(), threading.Event()
+    probed = [False]
+    results = [None] * total
+
+    def work(i, rec):
+        label = f"[{i + 1}/{total}] {describe(rec)}"
+        try:
+            if cancel.is_set():
+                return i, "cancelled"
+            if stop_new.is_set():
+                return i, "stopped"
+            if target_path(rec, base_dir).exists() and not OPTIONS["overwrite"]:    # before any API call
+                info(f"{label} already there, skipped")
+                return i, "skipped"
+            item, problem = api_item(session, rec, cancel)          # the API gate spaces every request
+            if problem == "cancelled" or cancel.is_set():
+                return i, "cancelled"
+            if problem in ("auth", "unsigned"):
+                stop_new.set()
+                return i, "auth"
+            if problem == "rate":
+                stop_new.set()
+                bad(f"{label} The Club asked us to slow down (HTTP 429).")
+                return i, "rate"
+            if problem:
+                bad(f"{label} could not get a link ({problem})")
+                return i, "failed"
+            status = process_item(item, base_dir, want_cover, cache_dir, catalog, rec=rec, quiet=True,
+                                  interactive=False, cancel=cancel, label=label, exists_checked=True)
+            if status == "failed" and not probed[0]:
+                probed[0] = True
+                show_media_probe(item["url"], session)
+            return i, status
+        except Exception as e:                  # one bad episode must not stop the batch
+            log_exception()
+            bad(f"{label} unexpected error: {e}")
+            return i, "failed"
+
+    def cancel_all(reason):
+        if not cancel.is_set():
+            warn(f"\n{reason} Cancelling; stopping running transfers...")
+        cancel.set()
+        stop_new.set()
+        terminate_active()
+
+    info(f"Downloading {total} episodes ({workers} at a time). Press q to cancel.")
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(work, i, rec) for i, rec in enumerate(recs)]
+        pending = set(futures)
+        try:
+            while pending:
+                done, pending = wait(pending, timeout=0.4, return_when=FIRST_COMPLETED)
+                for f in done:
+                    if not f.cancelled():
+                        i, st = f.result()
+                        results[i] = st
+                if q_pressed() or EXTERNAL_CANCEL.is_set():
+                    cancel_all("Cancelled." if EXTERNAL_CANCEL.is_set() else "q pressed.")
+                    for f in list(pending):
+                        f.cancel()
+        except KeyboardInterrupt:
+            cancel_all("Ctrl+C pressed.")
+            for f in futures:
+                f.cancel()
+        for f in futures:                      # let running workers finish their cleanup
+            try:
+                if not f.cancelled():
+                    i, st = f.result()
+                    results[i] = st
+            except KeyboardInterrupt:
+                terminate_active()
+    return [(rec, results[i] or "cancelled") for i, rec in enumerate(recs)]
+
+
+def print_summary(results):
+    counts = {}
+    for _, st in results:
+        counts[st] = counts.get(st, 0) + 1
+    parts = [f"{counts.get('ok', 0)} downloaded"]
+    if counts.get("skipped"):
+        parts.append(f"{counts['skipped']} already there")
+    if counts.get("failed"):
+        parts.append(f"{counts['failed']} failed")
+    not_run = counts.get("cancelled", 0) + counts.get("stopped", 0) + counts.get("auth", 0) + counts.get("rate", 0)
+    if not_run:
+        parts.append(f"{not_run} not finished")
+    info("\nFinished: " + ", ".join(parts) + ".")
+    failed = [describe(r) for r, st in results if st == "failed"]
+    if failed:
+        warn("Failed: " + ", ".join(failed))
+
+
+def dry_run_report(selection, base_dir):
+    """List what would be saved, without touching the network."""
+    new = 0
+    for rec in selection:
+        path = target_path(rec, base_dir)
+        there = path.exists() and not OPTIONS["overwrite"]
+        new += not there
+        info(f"  {'exists, would skip' if there else 'would download':18s} {os.path.relpath(path, base_dir)}")
+    info(f"\nDry run: {new} would be downloaded, {len(selection) - new} already there. Nothing was downloaded.")
+
+
+def run_selection(selection, session_box, base_dir, want_cover, cache_dir, catalog, workers):
+    """Download the selected episodes. Handles an expired session by asking for a new one.
+    Returns a list of (record, status)."""
+    if OPTIONS["dry_run"]:
+        dry_run_report(selection, base_dir)
+        return []
+    if len(selection) > CONFIRM_ABOVE and OPTIONS["interactive"]:
+        if ask(f"{len(selection)} episodes selected. Continue? (y/n): ", valid={"y", "n"}) == "n":
+            return []
+    final = {}                                   # audio_path -> (record, last status)
+    pending = list(selection)
+    while pending:
+        if len(pending) == 1:
+            results = [(pending[0], run_single(pending[0], session_box[0], base_dir, want_cover,
+                                                cache_dir, catalog))]
+        else:
+            results = run_parallel(pending, session_box[0], base_dir, want_cover, cache_dir, catalog,
+                                   max(1, min(workers, len(pending))))
+        for rec, st in results:
+            final[rec["audio_path"]] = (rec, st)
+        if any(st == "rate" for _, st in results):
+            if len(selection) > 1:
+                print_summary(list(final.values()))
+            bad("The Club asked us to slow down. Stopping; wait a while before trying again.")
+            break
+        if not any(st == "auth" for _, st in results):
+            break
+        redo = [r for r, st in results if st in ("auth", "stopped")]
+        if not OPTIONS["interactive"]:
+            bad("The Club did not accept the session (expired, or the token or PIN is wrong).")
+            break
+        new = prompt_session("The Club did not accept the session (expired, or the token or PIN is wrong).")
+        if not new:
+            bad("Stopping: no valid session.")
+            break
+        session_box[0] = new
+        pending = redo
+    out = [final[r["audio_path"]] for r in selection if r["audio_path"] in final]
+    if len(selection) > 1:
+        print_summary(out)
+    return out
+
+
+# ——— One episode, start to finish ——————————————————————————————————————
+def process_item(item, base_dir, want_cover, cache_dir, catalog, rec=None,
+                 quiet=False, interactive=True, cancel=None, label="", exists_checked=False):
+    """Returns "ok", "skipped", "failed" or "cancelled".
+    quiet=True (used when several episodes run at once): one status line per stage, no bars,
+    and no prompts (interactive=False): an existing file is skipped, a missing cover is left out.
+    exists_checked=True: the caller already looked for an existing file."""
+    kinds = {"info": info, "good": good, "warn": warn, "bad": bad}
+
+    def say(kind, msg):
+        kinds[kind](f"{label} {msg}" if (quiet and label) else msg)
+
+    def cancelled():
+        return cancel is not None and cancel.is_set()
+
+    url = item["url"]
+    expiry = url_expiry(url)
+    if expiry and expiry < time.time():
+        say("bad", "ERROR: This link expired on "
+            + datetime.fromtimestamp(expiry).strftime("%Y-%m-%d %H:%M")
+            + ". Get a fresh link.")
+        return "failed"
+
+    rec = rec or find_record(catalog, url)
+    if rec:
+        if not quiet:
+            good(f"Found: {rec['title']}")
+            if rec.get("media") == "video":
+                warn("This item is a video; only its audio track will be kept.")
+    else:
+        rec = fallback_record(url)
+        say("warn", f"Not in the catalog. Using the file name: {rec['title']}")
+    dest_dir = Path(base_dir) / collection_folder(rec)
+    final_path = dest_dir / build_filename(rec)
+    shown = os.path.relpath(final_path, base_dir)
+
+    if final_path.exists() and not exists_checked and not OPTIONS["overwrite"]:
+        if interactive:
+            if ask("That file already exists. Overwrite? (y/n): ", valid={"y", "n"}) == "n":
+                info("Skipped.")
+                return "skipped"
+        else:
+            say("info", "already there, skipped")
+            return "skipped"
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tag = f"{os.getpid()}_{threading.get_ident()}"
+    part = dest_dir / f".aio_dl_{tag}.part"
+    tmp_out = dest_dir / f".aio_out_{tag}{out_ext()}.part"
+    try:
+        if cancelled():
+            return "cancelled"
+        if quiet:
+            say("info", "downloading")
+        if not download_audio(item, part, quiet=quiet, cancel=cancel):
+            if cancelled():
+                return "cancelled"
+            say("bad", "ERROR: download failed (the link may have expired).")
+            return "failed"
+        size = part.stat().st_size if part.exists() else 0
+        duration = probe_duration(part)
+        if size < MIN_AUDIO_BYTES or duration <= 0:
+            say("bad", "ERROR: the download is not a valid audio file (probably an error page).")
+            return "failed"
+        if cancelled():
+            return "cancelled"
+
+        cover_file = None
+        if want_cover:
+            cover_url = rec.get("cover_medium") or rec.get("cover") or rec.get("cover_small")   # episode art before album art
+            if not cover_url and interactive:
+                cover_url = ask("Cover URL (blank to skip): ")
+            if cover_url:
+                cover_file = get_cover(cover_url, cache_dir)
+                if not cover_file:
+                    say("warn", "continuing without a cover.")
+
+        copy_audio, what = plan_audio(probe_audio_codec(part))
+        say("info", what.rstrip(".")) if quiet else info(what)
+        tags = tags_from_record(rec)
+
+        def encode(cover):
+            cmd = build_audio_cmd(part, cover, tmp_out, tags, copy_audio)
+            if quiet:
+                run_ffmpeg_quiet(cmd, cancel)
+            else:
+                run_ffmpeg_with_progress(cmd, duration, cancel)
+
+        try:
+            encode(cover_file)
+        except Cancelled:
+            return "cancelled"
+        except RuntimeError as e:
+            say("bad", f"ERROR: ffmpeg failed: {e}")
+            if not cover_file:
+                return "failed"
+            say("warn", "retrying without the cover...")
+            try:
+                encode(None)
+                cover_file = None
+            except Cancelled:
+                return "cancelled"
+            except RuntimeError as e2:
+                say("bad", f"ERROR: ffmpeg failed again: {e2}")
+                return "failed"
+
+        written = probe_duration(tmp_out)                    # catches a file that is cut short
+        if written < duration - max(DURATION_TOLERANCE_SECONDS, duration * 0.01):
+            say("bad", f"ERROR: the finished file is shorter than the download ({written:.0f}s of "
+                       f"{duration:.0f}s). Not saved.")
+            return "failed"
+
+        os.replace(tmp_out, final_path)
+        say("good", f"Done: {shown}" + ("" if cover_file else "  (no cover)"))
+        return "ok"
+    finally:
+        for leftover in (part, tmp_out):
+            try:
+                if leftover.exists():
+                    leftover.unlink()
+            except OSError:
+                pass
+
+
+def sweep_stale_parts(base_dir, min_age=STALE_PART_SECONDS):
+    """Remove temp files a hard kill left behind (only ones untouched for a while)."""
+    removed = 0
+    base = Path(base_dir)
+    try:
+        for root, dirs, files in os.walk(base):
+            if Path(root).relative_to(base).parts[1:]:      # only the download folder and one level down
+                dirs[:] = []
+                continue
+            for name in files:
+                if name.startswith((".aio_dl_", ".aio_out_")) and name.endswith(".part"):
+                    p = Path(root) / name
+                    try:
+                        if time.time() - p.stat().st_mtime > min_age:
+                            p.unlink()
+                            removed += 1
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    if removed:
+        info(f"Removed {removed} leftover temporary file(s) from an earlier run.")
+
+
+# ——— Main loop ————————————————————————————————————————————————————————
+def manual_paste_flow(base_dir, want_cover, cache_dir, catalog):
+    queue = []
+    while True:
+        item = read_curl()
+        if item:
+            queue.append(item)
+        n = len(queue)
+        if n == 0:
+            return
+        choice = input(
+            f"{n} in the queue. Press Enter to download, or 'a' + Enter to add another: "
+        ).strip().lower()
+        if choice == "q":
+            print("Exiting.")
+            sys.exit(0)
+        if choice != "a":
+            break
+    if OPTIONS["dry_run"]:
+        dry_run_report([find_record(catalog, item["url"]) or fallback_record(item["url"]) for item in queue], base_dir)
+        return
+    results = []
+    try:
+        for i, item in enumerate(queue, start=1):
+            if len(queue) > 1:
+                print(f"\n=== Episode {i} of {len(queue)} ===")
+            try:
+                status = process_item(item, base_dir, want_cover, cache_dir, catalog)
+            except Exception as e:
+                log_exception()
+                bad(f"Unexpected error: {e}")
+                status = "failed"
+            results.append((find_record(catalog, item["url"]) or fallback_record(item["url"]), status))
+    except KeyboardInterrupt:
+        terminate_active()
+        warn("\nCancelled.")
+        return
+    if len(queue) > 1:
+        print_summary(results)
+
+
+QUERY_FLAGS = {"dry-run": False, "overwrite": False, "no-cover": False,
+               "cover": True, "format": True, "quality": True, "threads": True}   # name -> takes a value
+
+
+def extract_flags(text):
+    """Pull per-query options such as --dry-run or --format m4a out of what was typed.
+    Returns (text without them, {flag: value}, [problems])."""
+    flags, problems, kept = {}, [], []
+    toks = text.split()
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if not tok.startswith("--") or len(tok) < 3:
+            kept.append(tok)
+            i += 1
+            continue
+        name, _, value = tok[2:].partition("=")
+        name = name.lower().replace("dryrun", "dry-run")
+        i += 1
+        if name not in QUERY_FLAGS:
+            problems.append(f"Unknown option --{name}. Options: " + ", ".join("--" + n for n in QUERY_FLAGS))
+            continue
+        if QUERY_FLAGS[name] and not value and i < len(toks):
+            value, i = toks[i], i + 1
+        if QUERY_FLAGS[name]:
+            ok = {"format": value.lower() in ("mp3", "m4a"),
+                  "quality": valid_quality(value),
+                  "cover": value.lower() in ("y", "n", "yes", "no"),
+                  "threads": value.isdigit() and int(value) >= 1}[name]
+            if not ok:
+                problems.append(f"--{name} needs a valid value (got '{value}').")
+                continue
+        flags[name] = value
+    return " ".join(kept), flags, problems
+
+
+SENSITIVE_KEY = re.compile(r"token|auth|pin|cookie|secret|password|signature|policy|key.?pair|email|session|viewer", re.I)
+
+
+def structure_of(value, key=None, depth=0):
+    """A shareable picture of a JSON answer: every field with a short sample, secrets removed."""
+    if depth > 8:
+        return "..."
+    if isinstance(value, dict):
+        return {k: structure_of(v, k, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        if not value:
+            return []
+        merged = {}
+        for item in value[:50]:
+            if isinstance(item, dict):
+                for k, v in item.items():
+                    if merged.get(k) in (None, "", [], {}):
+                        merged[k] = v
+        sample = structure_of(merged, key, depth + 1) if merged else [structure_of(v, key, depth + 1) for v in value[:3]]
+        return {f"list of {len(value)}": sample}
+    if key and SENSITIVE_KEY.search(key):
+        return "<hidden>"
+    if isinstance(value, str):
+        if value.startswith("http"):
+            parts = urlsplit(value)
+            value = f"{parts.scheme}://{parts.netloc}{parts.path}" + ("?<query hidden>" if parts.query else "")
+        return value if len(value) <= 100 else value[:97] + "..."
+    return value
+
+
+def explore(session, rec):
+    """x 891: print every field the Club returns for one episode (the app's full request)."""
+    data, status = api_get_content(session, rec["id"], full=True)
+    if not data:
+        warn(f"No answer for {describe(rec)} (HTTP {status}).")
+        return
+    info(f"\nEverything the Club returns for {describe(rec)} \"{rec['title']}\" (secrets hidden):")
+    info(json.dumps(structure_of(data), indent=2, ensure_ascii=False))
+
+
+HELP_TEXT = """
+What you can type (mix them with commas):
+  891                 one episode            886-897 / 886 to 897     a range (main episodes only)
+  167a                a bonus item           album 57 / club season 7 / season 7 / club 7   a whole album or season
+  heroes              an album by name       family portraits / ttc / harley / darien   a special collection
+  cars trains         part of a title        club season 7 unsinkable   a title inside one album or season
+  season 7 episode 3  the 3rd one of a season     albums 5, 6   or   club seasons 3 to 5
+  album 57 with bonus     include the bonus items     album 57 bonus   only the bonus items
+  https://app.adventuresinodyssey.com/content/<id>   paste an episode link (newer than the catalog? it is looked up live)
+When a title matches several episodes you pick from a list.
+Options go at the end of any selection and apply to that one only:
+  --dry-run (list the files, download nothing)   --overwrite   --format m4a|mp3   --quality V0|V2|320k
+  --cover y|n   --threads 4          e.g.  club season 7, ttc 3 --dry-run     then run it again without the flag
+Commands:  f <words> = just search and pick     d 500 = diagnose an episode     x 500 = show every field the Club returns     t 4 = threads
+           s = new session     p = paste one cURL     check = check the catalog     refresh = rebuild it
+           h = this help     q = quit
+"""
+
+
+def club_search(session, text, catalog, limit=25):
+    """Ask the Club's own search. Returns (catalog records, problem or None)."""
+    body = {"searchTerm": text, "searchObjects": [{"objectName": "Content__c", "pageNumber": 1, "pageSize": limit,
+                                                   "fields": ["Name", "Subtype__c"]}]}
+    API_GATE.wait(None)
+    req = urllib.request.Request(f"{API_BASE}/search", data=json.dumps(body).encode("utf-8"),
+                                 headers={**session, "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return [], f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return [], str(e)
+    recs, seen = [], set()
+    try:
+        for group in data.get("resultObjects") or []:
+            for row in group.get("results") or []:
+                cid = str(row.get("id") or "")
+                rec = catalog["by_id"].get(cid) or catalog["by_id15"].get(cid[:15])
+                if rec and rec["audio_path"] not in seen:        # albums, videos and other things are left out
+                    seen.add(rec["audio_path"])
+                    recs.append(rec)
+    except AttributeError:
+        return [], "unexpected answer"
+    return recs, None
+
+
+def add_club_results(sel, text, catalog, session):
+    """Last resort, only when nothing at all was found locally: add the Club's matches as a pick list."""
+    words = LINK_RE.sub(" ", BARE_ID.sub(" ", text)).strip()
+    if LINK_RE.search(text) or BARE_ID.search(text):
+        words = strip_joiners(words)
+    if any(part[1 if part[0] == "recs" else 2] for part in sel.parts) or not re.search(r"[A-Za-z]{3}", words):
+        return
+    if not session or "_dry_run" in session or not catalog:
+        return
+    recs, problem = club_search(session, words, catalog)
+    if problem:
+        sel.notes.append(f"The Club's search could not be used ({problem}).")
+    elif recs:
+        sel.parts.append(("ask", words, recs, False))
+        sel.unknown = []
+        sel.notes.append(f"No titles matched \"{words}\". These come from the Club's own search.")
+    else:
+        sel.notes.append("The Club's search found no episodes either.")
+
+
+def report_selection(sel):
+    if sel.unknown:
+        warn("Not found: " + ", ".join(sel.unknown))
+    for note in sel.notes:
+        info(note)
+    if sel.skipped_bonus:
+        info(f"Skipping {sel.skipped_bonus} bonus item(s). Add 'with bonus' or type a lettered number such as 731a to get them.")
+
+
+def refresh_catalog(path):
+    """Update catalog.json from the newest .har export (see build_catalog.py) and reload it."""
+    script = app_dir() / "build_catalog.py"
+    if not script.exists():
+        warn("build_catalog.py was not found next to this script, so the catalog cannot be updated here.")
+        return None
+    hars = sorted(list(app_dir().glob("*.har")) + list(Path.cwd().glob("*.har")), key=lambda p: p.stat().st_mtime)
+    if not hars:
+        warn("No .har file found next to the script. In Firefox: F12 > Network > Persist Logs (and Disable Cache), "
+             "open the albums or episode lists you want, then right-click > Save All As HAR into this folder.")
+        return None
+    har = hars[-1]
+    info(f"Updating the catalog from {har.name} ...")
+    try:
+        code = subprocess.call([sys.executable, str(script), str(har), "--catalog", str(path)], cwd=str(app_dir()))
+    except OSError as e:
+        bad(f"Could not run build_catalog.py: {e}")
+        return None
+    if code != 0:
+        bad(f"build_catalog.py ended with code {code}; keeping the old catalog.")
+        return None
+    info("Tip: delete the .har file now; it contains your login.")
+    return load_catalog(path)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="AIO Downloader V7")
+    ap.add_argument("--catalog", default=str(app_dir() / "catalog.json"))
+    ap.add_argument("--settings", default=str(app_dir() / "aio_settings.json"))
+    ap.add_argument("--dir", help="download folder for this run only (skips the prompt, not remembered)")
+    ap.add_argument("--cover", choices=["y", "n"], help="embed cover art (skips the prompt)")
+    ap.add_argument("--threads", type=int, help=f"episodes downloaded at once (1-{MAX_WORKERS}) for this run")
+    ap.add_argument("--select", help='download this selection and exit, e.g. "886-897, club season 8"')
+    ap.add_argument("--dry-run", action="store_true", help="list what would be saved; download nothing")
+    ap.add_argument("--log", help="also write everything printed to this file")
+    ap.add_argument("--format", choices=["mp3", "m4a"], default=OUTPUT_FORMAT,
+                    help="mp3 (default) or m4a (keeps the original AAC audio, no quality loss)")
+    ap.add_argument("--quality", default=MP3_QUALITY, type=quality_arg, help="MP3 quality: V0 (best), V2, or a bitrate such as 320k")
+    ap.add_argument("--overwrite", action="store_true", help="replace files that already exist")
+    ap.add_argument("--curl-file", help="text file holding a cURL copied from the Club (for unattended runs)")
+    args = ap.parse_args(argv)
+
+    if args.log:
+        open_log(args.log)
+    CONFIG["format"], CONFIG["quality"] = args.format, args.quality
+    OPTIONS.update(overwrite=args.overwrite, dry_run=args.dry_run, interactive=not args.select)
+
+    settings = load_settings(args.settings)
+    catalog = load_catalog(args.catalog)
+
+    remembered = settings.get("download_dir")
+    if args.dir:
+        raw_dir = args.dir
+    elif remembered and args.select:
+        raw_dir = remembered
+    elif remembered:
+        raw_dir = ask(f"Download dir [{remembered}], or enter new: ") or remembered
+    else:
+        raw_dir = ask("Download dir (e.g. ~/Downloads): ")
+    base_dir, note = resolve_download_dir(raw_dir)
+    os.makedirs(base_dir, exist_ok=True)
+    info(f"Saving to: {base_dir}")
+    if note:
+        warn(note)
+    sweep_stale_parts(base_dir)
+
+    try:
+        workers = int(args.threads or settings.get("workers") or DEFAULT_WORKERS)
+    except (TypeError, ValueError):
+        workers = DEFAULT_WORKERS
+    workers = max(1, min(MAX_WORKERS, workers))
+    if not args.dir:                                  # a one-off --dir is not remembered
+        settings["download_dir"] = base_dir
+    if not args.threads:                              # a one-off --threads is not remembered
+        settings["workers"] = workers
+    save_settings(args.settings, settings)
+
+    if args.cover:
+        want_cover = args.cover == "y"
+    elif args.select or args.dry_run:
+        want_cover = not args.dry_run
+        if args.select:
+            info("Embedding cover art (use --cover n to skip).")
+    else:
+        want_cover = ask("Embed cover art? (y/n): ", valid={"y", "n"}) == "y"
+    cache_dir = app_dir() / "cover_cache"
+    if not args.select:
+        print("You can hit 'q' at any prompt to quit. Ctrl+C cancels current download in progress.")
+
+    session_box = [None]
+    can_auto = bool(catalog and any(r.get("id") for r in catalog["records"]))
+    if args.dry_run:
+        session_box[0] = {"_dry_run": "1"}            # no session needed to list files
+    elif can_auto and args.curl_file:
+        try:
+            session_box[0] = session_from_lines(read_text_file(args.curl_file).splitlines(), interactive=False)
+        except OSError as e:
+            bad(f"Could not read {args.curl_file}: {e}")
+    elif can_auto:
+        session_box[0] = prompt_session("\nPaste a session once to look episodes up automatically.")
+        if session_box[0]:
+            info(f"(Type h for help. Other commands: s = new session, t N = set thread count "
+                 f"(currently {workers}), d 500 = diagnose an episode.)")
+    elif catalog:
+        warn("This catalog has no episode IDs; rebuild it with the latest build_catalog.py for automatic lookup.")
+
+    if args.select:
+        if not catalog:
+            bad("--select needs the catalog.")
+            return 2
+        if not session_box[0]:
+            bad("No session. Use --curl-file with a cURL copied from the Club, or --dry-run.")
+            return 2
+        sel = parse_selection(args.select, catalog, session=session_box[0])
+        report_selection(sel)
+        chosen = resolve_parts(sel, list_only)
+        if not chosen:
+            bad("Nothing to download.")
+            return 2
+        results = run_selection(chosen, session_box, base_dir, want_cover, cache_dir, catalog, workers)
+        unpicked = any(part[0] == "ask" for part in sel.parts)      # a term matched several and none was taken
+        return 1 if sel.unknown or unpicked or any(st not in ("ok", "skipped") for _, st in results) else 0
+
+    while True:
+        if session_box[0]:
+            text = input("\nWhat to download? (episode, range, album/season, or part of a title; h for help, "
+                         "'p' to paste a cURL, 'q' to quit): ").strip()
+        elif can_auto:
+            text = input("\nNo session yet. 's' to paste one, 'p' to paste a cURL for one episode, "
+                         "or 'q' to quit: ").strip()
+        else:
+            text = "p"
+        CONFIG.update(format=args.format, quality=args.quality)             # options reset for every line
+        OPTIONS.update(overwrite=args.overwrite, dry_run=args.dry_run)
+        it_cover, it_workers = want_cover, workers
+        if text and "--" in text:
+            text, flags, problems = extract_flags(text)
+            if problems:
+                warn("\n".join(problems))
+                continue
+            if "dry-run" in flags:
+                OPTIONS["dry_run"] = True
+            if "overwrite" in flags:
+                OPTIONS["overwrite"] = True
+            if "format" in flags:
+                CONFIG["format"] = flags["format"].lower()
+            if "quality" in flags:
+                CONFIG["quality"] = flags["quality"]
+            if "cover" in flags:
+                it_cover = flags["cover"].lower() in ("y", "yes")
+            if "no-cover" in flags:
+                it_cover = False
+            if "threads" in flags:
+                it_workers = max(1, min(MAX_WORKERS, int(flags["threads"])))
+            if flags:
+                info("(this line only: " + ", ".join(f"{k} {v}".strip() if v else k for k, v in flags.items()) + ")")
+        low = text.lower()
+        if low == "q":
+            print(Fore.GREEN + "\nOriginal code by NotKevin. V6 created by davk-418 :tomsmirk:")
+            break
+        if low in ("h", "help", "?"):
+            print(HELP_TEXT)
+        elif low == "check" and catalog:
+            notes = catalog_report(catalog)
+            print("\n".join("  - " + n for n in notes) if notes else "The catalog looks clean.")
+        elif low == "refresh":
+            catalog = refresh_catalog(args.catalog) or catalog
+        elif low == "p":
+            manual_paste_flow(base_dir, it_cover, cache_dir, catalog)
+        elif low == "s" and can_auto:
+            session_box[0] = prompt_session("Paste a fresh cURL from a Club request.") or session_box[0]
+        elif not session_box[0] and not OPTIONS["dry_run"]:     # a dry run needs no session
+            if text:
+                warn("Paste a session first (type s), or 'p' to paste a cURL for one episode.")
+        elif re.match(r"^t\s*\d+$", low):
+            workers = max(1, min(MAX_WORKERS, int(re.sub(r"\D", "", low))))
+            settings["workers"] = workers
+            save_settings(args.settings, settings)
+            info(f"Threads set to {workers}.")
+        elif re.match(r"^d\s+\S", low):
+            sel = parse_selection(text[1:].strip(), catalog, session=session_box[0])
+            report_selection(sel)
+            picked = resolve_parts(sel, menu_choose)
+            if picked and not session_box[0]:
+                warn("Diagnosing needs a session (type s).")
+            elif picked:
+                diagnose(session_box[0], picked[0])
+        elif re.match(r"^x\s+\S", low):
+            sel = parse_selection(text[1:].strip(), catalog, session=session_box[0])
+            report_selection(sel)
+            picked = resolve_parts(sel, menu_choose)
+            if picked and not session_box[0]:
+                warn("This needs a session (type s).")
+            elif picked:
+                explore(session_box[0], picked[0])
+        elif re.match(r"^(f|find|search)\s+\S", low):
+            query = text.split(None, 1)[1]
+            sel = parse_selection(query, catalog, force_menu=True, session=session_box[0])
+            add_club_results(sel, query, catalog, session_box[0])
+            report_selection(sel)
+            selection = resolve_parts(sel, menu_choose)
+            if selection:
+                run_selection(selection, session_box, base_dir, it_cover, cache_dir, catalog, it_workers)
+        elif text:
+            sel = parse_selection(text, catalog, session=session_box[0])
+            add_club_results(sel, text, catalog, session_box[0])
+            report_selection(sel)
+            selection = resolve_parts(sel, menu_choose)
+            if selection:
+                run_selection(selection, session_box, base_dir, it_cover, cache_dir, catalog, it_workers)
+        if not session_box[0] and not can_auto:
+            if input("Press Enter for another or 'q'+Enter to quit: ").strip().lower() == "q":
+                print(Fore.GREEN + "\nMade by NotKevin :tomsmirk:")
+                break
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        sys.exit(130)
+    sys.exit(code or 0)
