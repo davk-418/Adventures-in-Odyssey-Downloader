@@ -1,0 +1,31 @@
+archive/
+
+# Sign-in data: never share these
+aio_gui_session.json
+*.har
+*.curl
+*.txt
+!requirements.txt
+
+# Personal settings and logs
+aio_settings.json
+*.log
+
+# Downloaded episodes and cover art cache
+*.mp3
+*.m4a
+*.mp4
+cover_cache/
+*.part
+*.tmp
+
+# Catalog backups (catalog.json itself is kept)
+*.bak.json
+
+# Python and Windows clutter
+__pycache__/
+*.pyc
+.venv/
+venv/
+Thumbs.db
+desktop.ini
