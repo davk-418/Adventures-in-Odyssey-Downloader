@@ -1,6 +1,6 @@
 # Adventures in Odyssey Downloader
 
-Download episodes from the Adventures in Odyssey Club as tagged MP3 or M4A files with cover art, sorted into album and season folders. Windows 10 and 11.
+Download episodes from the Adventures in Odyssey Club as tagged audio files (MP3 by default) with cover art, sorted into album and season folders. Windows 10 and 11.
 
 You need your own Club membership. This is an unofficial personal project, not made or endorsed by Focus on the Family. Check the Club's terms before using it.
 
@@ -21,7 +21,7 @@ There are two ways to use it:
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V7.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it. Keep the files together in one folder.
+4. Download `AIO-Downloader-V7.2.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it. Keep the files together in one folder.
 
 ## GUI
 
@@ -36,10 +36,12 @@ python AIO_Downloader_GUI.py
 
 1. Click **Sign in**. The Club's own login page opens, so the app never sees your password.
 2. Pick your profile and type its PIN if it has one.
-3. Type what you want and click **Search**. Press Enter to put each item on its own line.
-4. Tick the episodes, choose a folder, and click **Download**.
+3. Click an album or season in the list, or type what you want and click **Search**.
+4. Tick the episodes, pick a format and quality, and click **Download**.
 
-**Preview** shows an episode's details and plays its promo clip if there is one. The gear button has the theme and advanced settings.
+While it downloads, you can tick more episodes and click **Add to queue**. **Show details** opens the log; drag the bar above it to resize.
+
+**Preview** shows an episode's details and plays its promo clip if there is one. The gear button has the theme. Its advanced settings include saving everything in one folder.
 
 **Keep me signed in** saves your sign-in and profile PINs in `aio_gui_session.json`, encrypted for your Windows account. Leave it off on a shared computer. **Sign out** deletes the file. Never share or upload it.
 
@@ -51,7 +53,7 @@ python AIO_Downloader_GUI.py
 python AIO_Downloader_V7.py
 ```
 
-It asks for a download folder, whether to add cover art, and a cURL.
+The first time, it asks for a download folder and whether to add cover art, and remembers both. It asks for a cURL each time.
 
 ### Copying a cURL
 
@@ -76,10 +78,26 @@ These work in both the GUI and the console. Separate several with commas.
 | `season 7 episode 3` | the third episode of a season |
 | `album 57 with bonus` | an album plus its bonus items |
 | `cars trains` | a search by title (typos are fine) |
-| `ttc`, `family portraits`, `harley`, `darien` | a special collection |
+| `ttc`, `family portraits`, `camp on it` | a collection |
+| `season 7 soundtrack` | the score music of a Club season |
 | an episode link from the Club website | that episode |
 
 Albums, seasons and ranges skip bonus items unless you ask for them.
+
+## Formats
+
+| Format | Quality choices | Notes |
+|---|---|---|
+| `mp3` | V0 (default) to V6, or 320k down to 64k | plays everywhere |
+| `m4a` | original (default), or 192k down to 64k | original keeps the Club's audio untouched |
+| `m4b` | same as m4a | audiobook players remember your place |
+| `opus` | 128k down to 32k | smallest files |
+| `ogg` | 192k down to 64k | |
+| `flac`, `wav` | lossless | much larger, and no better than the source. WAV has no cover art |
+
+In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, `folders off` saves everything in one folder.
+
+A file that is already saved is skipped, even if you pick another quality. Use **Replace existing** (or `--overwrite`) to save it again.
 
 Add options at the end to change one search: `--dry-run` (list only), `--overwrite`, `--format m4a`, `--quality V2`, `--cover n`, `--threads 4`.
 

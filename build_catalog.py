@@ -98,6 +98,9 @@ def classify(g):
     number = str(g.get("album_number") or "").strip()
     if gtype == "Episode Home":
         return "episodes", None, name
+    if "soundtrack" in name.lower():                             # the score music, not the season's episodes
+        title = GROUP_PREFIX.sub("", name)
+        return "special", None, title if "club" in title.lower() else f"Club {title}"
     m = CLUB_NAME.search(name)
     if m and re.search(r"club\s+season", name, re.I):          # also the "#68 \u00bd: Club Season 7" half albums
         return "club_season", int(m.group(1)), None
@@ -106,8 +109,10 @@ def classify(g):
         if re.fullmatch(r"\d+", number):
             return "album", int(number), title
         return "special", None, title
+    if gtype == "Collection":                                    # the Club's Collections page
+        return "special", None, GROUP_PREFIX.sub("", name)
     m = CLUB_NAME.search(name)
-    if m and gtype != "Collection":
+    if m:
         return "club_season", int(m.group(1)), None
     return "ignore", None, name
 
@@ -158,6 +163,43 @@ def build_group_records(g, kind, number, title):
     return recs
 
 
+# ——— One home, any number of extra lists ————————————————————————————————
+RANK = {"club_season": 3, "album": 2, "special": 1}
+
+
+def same_list(a, b):
+    return (a.get("kind"), a.get("number"), a.get("title")) == (b.get("kind"), b.get("number"), b.get("title"))
+
+
+def place(old, col, cover):
+    """Record that `old` appears in the list `col`. A season beats an album, an album beats a collection;
+    the list that loses is kept under "also". Returns True if the home changed."""
+    if not col:
+        return False
+    title = str(col.get("title") or "")
+    half = col["kind"] == "special" and "soundtrack" not in title.lower() and re.search(r"Club Season (\d+) - Part", title)
+    home, also = old.get("collection"), [c for c in old.get("also") or [] if not same_list(c, col)]
+    if half:                               # one part of a two-part season: split_club_seasons joins them up
+        if home and home.get("kind") == "club_season" and home.get("number") == int(half.group(1)):
+            return False
+        col_rank = RANK["club_season"]
+    else:
+        col_rank = RANK.get(col["kind"], 0)
+    moved = False
+    if not home or same_list(home, col) or col_rank > RANK.get(home.get("kind"), 0):
+        if home and not same_list(home, col):
+            also.append(home)
+        moved = home != col or old.get("cover") != cover
+        old["collection"], old["cover"] = col, cover
+    else:
+        also.append(col)
+    if also:
+        old["also"] = also
+    else:
+        old.pop("also", None)
+    return moved
+
+
 # ——— Merging ———————————————————————————————————————————————————————————————
 def merge(existing, har_path, replace_existing=False):
     by_id = {e["id"]: e for e in existing}
@@ -170,7 +212,7 @@ def merge(existing, har_path, replace_existing=False):
             if old is None or len(g["contentList"]) > len(old["contentList"]):
                 groupings[g["id"]] = g              # a grouping seen on several pages: keep the fullest copy
 
-    before = {e["id"]: (e.get("collection"), e.get("cover")) for e in existing}
+    before = {e["id"]: (e.get("collection"), e.get("cover"), e.get("also")) for e in existing}
     new_records, seen_ids, touched = [], set(), {}
     episode_homes = []
     for g in groupings.values():
@@ -198,17 +240,14 @@ def merge(existing, har_path, replace_existing=False):
                 by_id[rec["id"]] = rec
                 report["added"].append(rec)
             else:
-                # a Club season episode stays in its season, whatever album or list also shows it
-                keep = (old.get("collection") or {}).get("kind") == "club_season" and kind != "club_season"
-                kept = {k: old.get(k) for k in ("collection", "cover")} if keep else {}
-                if replace_existing:
+                col, cover = rec["collection"], rec["cover"]
+                if replace_existing:                  # take the fresh details, keep where it already lives
+                    kept = {k: old[k] for k in ("collection", "cover", "also") if k in old}
                     old.clear()
                     old.update(rec)
                     old.update(kept)
-                    touched[rec["id"]] = old
-                elif not keep:
-                    old.update(collection=rec["collection"], cover=rec["cover"])
-                    touched[rec["id"]] = old
+                place(old, col, cover)
+                touched[rec["id"]] = old
 
     for g in episode_homes:                          # episodes whose album page was not captured
         for item in g["contentList"]:
@@ -222,9 +261,13 @@ def merge(existing, har_path, replace_existing=False):
             report["no_collection"].append(rec)
 
     merged = existing + new_records
+    used = {(e["number"], e.get("suffix") or "") for e in existing if e.get("number") is not None}
+    for r in new_records:          # a rerun in a collection keeps no number, so "420" still means episode 420
+        if (r.get("collection") or {}).get("kind") == "special" and (r["number"], r["suffix"]) in used:
+            r["number"], r["suffix"] = None, ""
     split_club_seasons(merged)
     report["updated"] = [e for i, e in touched.items()           # compared after seasons are joined up again
-                         if i in before and (replace_existing or before[i] != (e.get("collection"), e.get("cover")))]
+                         if i in before and (replace_existing or before[i] != (e.get("collection"), e.get("cover"), e.get("also")))]
     counts = {}
     for e in merged:
         if e.get("number") is not None:

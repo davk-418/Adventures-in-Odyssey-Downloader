@@ -217,6 +217,8 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
+GUI_VERSION = "V7.2"                # raise this with every released change (Vx.x); see CHANGELOG.md
+
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
     ("aired", "Air date", True), ("writer", "Writer", True), ("verse", "Bible verse", False),
@@ -283,6 +285,8 @@ class Backend:
         self._pins = self._load_pins()           # profile id -> PIN, so switching back does not ask again
         self._running = False
         self._results = []
+        self._done, self._batch, self._queue, self._accepting = {}, [], [], False
+        aio.KEY_HINT = False                      # this window has a Stop button
         self._cache = self._base / "cover_cache"
 
     def _load_pins(self):
@@ -298,7 +302,8 @@ class Backend:
     # ---- state shown on the page
     def state(self):
         s = self._settings
-        return {"signed_in": bool(self._session), "name": self._name, "can_switch": bool(self._access), "folder": s.get("download_dir") or "",
+        return {"signed_in": bool(self._session), "name": self._name, "can_switch": bool(self._access), "folder": self._folder(), "version": GUI_VERSION,
+                "formats": aio.FORMATS, "flat": bool(s.get("gui_flat")), "log_height": s.get("gui_log_height"),
                 "catalog": bool(self._catalog), "saved": self._saved_path.exists(),
                 "format": s.get("gui_format", "mp3"), "cover": s.get("gui_cover", True),
                 "stay": s.get("gui_stay", True), "running": self._running,
@@ -314,10 +319,17 @@ class Backend:
         self._settings.update(kw)
         aio.save_settings(self._settings_path, self._settings)
 
+    def _folder(self):
+        """The chosen folder; a sensible one until the person picks (an emptied box stays empty)."""
+        if "download_dir" in self._settings:
+            return self._settings.get("download_dir") or ""
+        return str(Path.home() / "Downloads" / "AIO")
+
     def log(self, since=0):
         n, lines = self._sink.since(int(since))
         return {"n": n, "lines": lines, "running": self._running,
-                "results": [[a, b, c] for a, b, c in self._results]}
+                "results": [[a, b, c] for a, b, c in self._results],
+                "done": dict(self._done), "batch": [r["audio_path"] for r in self._batch]}
 
     # ---- sign in
     def sign_in(self):
@@ -501,7 +513,7 @@ class Backend:
             aio.warn("The sign-in could not be saved safely, so it was not saved.")
 
     # ---- find episodes
-    def find(self, text):
+    def find(self, text, bonus=False):
         if not self._catalog:
             return {"ok": False, "error": "catalog.json was not found next to this file."}
         if not (text or "").strip():
@@ -513,6 +525,7 @@ class Backend:
             if problems:
                 return {"ok": False, "error": " ".join(problems)}
         self._flags = flags                                    # apply to the next download of these results
+        aio.INCLUDE_BONUS = bool(bonus)
         sel = self._select(text)
         expired = any("did not accept the session" in u for u in sel.unknown) or \
             any(re.search(r"could not be used \(HTTP 40[13]\)", n) for n in sel.notes)
@@ -521,26 +534,54 @@ class Backend:
         if flags:
             sel.notes.append("Options for this search: " + ", ".join(f"{k} {v}".strip() for k, v in flags.items()))
         aio.report_selection(sel)
+        aio.INCLUDE_BONUS = False
         items, seen, hidden = [], set(), 0
         for part in sel.parts:
             recs, ask = (part[1], False) if part[0] == "recs" else (part[2][:aio.MENU_LIMIT], True)
             if ask:
                 hidden += max(0, len(part[2]) - aio.MENU_LIMIT)
             for r in recs:
-                if r["audio_path"] in seen:
-                    continue
-                seen.add(r["audio_path"])
-                self._recs[r["audio_path"]] = r
-                items.append({"key": r["audio_path"], "label": aio.rec_line(r), "ask": ask,
-                              "exists": self._exists(r, flags.get("format"))})
+                if r["audio_path"] not in seen:
+                    seen.add(r["audio_path"])
+                    items.append(self._item(r, ask, flags.get("format")))
         notes = list(sel.notes)
-        if sel.skipped_bonus:
-            notes.append(f"Skipped {sel.skipped_bonus} bonus item(s); add \"with bonus\" to include them.")
         if hidden:
             notes.append(f"{hidden} more matches not shown; add a word or an album name to narrow it down.")
         return {"ok": True, "items": items, "unknown": [_window_words(u) for u in sel.unknown],
-                "notes": [_window_words(n) for n in notes],
+                "notes": [_window_words(n) for n in notes], "bonus": sel.skipped_bonus,
                 "ambiguous": any(i["ask"] for i in items)}
+
+    def _item(self, r, ask=False, fmt=None):
+        self._recs[r["audio_path"]] = r
+        return {"key": r["audio_path"], "label": aio.rec_line(r), "num": aio.rec_number(r), "title": r["title"],
+                "group": aio.album_tag(r.get("collection")) or "Other", "ask": ask, "exists": self._exists(r, fmt)}
+
+    # ---- browse by album or season
+    def _collections(self):
+        order = {"album": 0, "club_season": 1}
+        return sorted((self._catalog or {}).get("collections", []),
+                      key=lambda c: (order.get(c["kind"], 2), c["number"] or 0,      # "Season 2" before "Season 10"
+                                     [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", c["title"] or "")]))
+
+    def browse(self):
+        out = {"albums": [], "seasons": [], "collections": []}
+        for i, c in enumerate(self._collections()):
+            group = {"album": "albums", "club_season": "seasons"}.get(c["kind"], "collections")
+            out[group].append([i, c["label"]])
+        return out
+
+    def open_collection(self, index, bonus=False):
+        found = self._collections()
+        if not 0 <= int(index) < len(found):
+            return {"ok": False, "error": "That list is no longer there."}
+        col = found[int(index)]
+        recs = [r for r in self._catalog["records"] if aio.position_in(r, col["key"])]
+        recs.sort(key=lambda r: (aio.position_in(r, col["key"]).get("track") or 0, r.get("number") or 0,
+                                 r.get("suffix") or ""))
+        shown = [r for r in recs if bonus or not aio.is_bonus_rec(r)] or recs
+        self._flags = {}
+        return {"ok": True, "items": [self._item(r) for r in shown], "unknown": [], "notes": [],
+                "bonus": len(recs) - len(shown), "ambiguous": False}
 
     def _select(self, text):
         session = self._session or {"_dry_run": "1"}
@@ -549,21 +590,23 @@ class Backend:
         return sel
 
     def _exists(self, rec, fmt=None):
-        d = self._settings.get("download_dir")
+        d = self._folder()
         if not d:
             return False
         fmt = (fmt or self._settings.get("gui_format", "mp3")).lower()
-        return aio.target_path(rec, d).with_suffix(".m4a" if fmt == "m4a" else ".mp3").exists()
+        tag = "" if self._settings.get("gui_flat") else aio.album_tag(rec.get("collection"))
+        name = Path(aio.build_filename(rec)).with_suffix("." + fmt).name
+        return (Path(d) / (aio.safe_filename(tag) if tag else "") / name).exists()
 
     # ---- folder and options
     def pick_folder(self):
         if webview is None or not self._win:
-            return {"folder": self._settings.get("download_dir") or ""}
+            return {"folder": self._folder()}
         dialog = getattr(webview, "FileDialog", None)          # newer pywebview, else the older name
         res = self._win.create_file_dialog(dialog.FOLDER if dialog else webview.FOLDER_DIALOG)
         if res:
             self._save_setting(download_dir=str(res[0]))
-        return {"folder": self._settings.get("download_dir") or ""}
+        return {"folder": self._folder()}
 
     def set_folder(self, path):
         typed = (path or "").strip().strip('"\'').strip()          # an empty box stays empty, not "this folder"
@@ -572,7 +615,8 @@ class Backend:
         return {"folder": base}
 
     def set_option(self, key, value):
-        if key in ("gui_format", "gui_cover", "gui_stay", "gui_theme", "gui_advanced", "gui_quality", "gui_fields", "gui_enter", "workers"):
+        if key in ("gui_format", "gui_cover", "gui_stay", "gui_theme", "gui_advanced", "gui_quality", "gui_fields", "gui_enter", "gui_flat",
+                   "gui_log_height", "workers"):
             self._save_setting(**{key: value})
             if key == "gui_stay" and not value:
                 try:
@@ -637,7 +681,8 @@ class Backend:
             return {"ok": False, "error": "The clip is not on the Club's media host."}
         audio, details = self._fetch_clip(url, data.get("signed_cookie"))
         if audio is None:
-            return {"ok": False, "error": "The Club would not release the clip.\n" + details}
+            aio.warn("Preview clip details: " + details.replace("\n", "  "))
+            return {"ok": False, "error": "The preview clip couldn't be loaded. Details are in the activity log."}
         if audio[4:8] == b"ftyp":
             kind = "audio/mp4"
         elif audio[:3] == b"ID3" or audio[:2] in (b"\xff\xfb", b"\xff\xf3"):
@@ -683,7 +728,7 @@ class Backend:
         """Run one task in the background; its printed output shows in the log."""
         if self._running:
             return {"ok": False, "error": "Something is already running."}
-        self._running, self._results = True, []
+        self._running, self._results, self._done, self._batch, self._accepting = True, [], {}, [], False
         aio.EXTERNAL_CANCEL.clear()
 
         def run():
@@ -731,31 +776,50 @@ class Backend:
         return {"ok": True, "path": str(path)}
 
     def _apply_options(self, overwrite):
-        adv = bool(self._settings.get("gui_advanced"))
         aio.CONFIG["format"] = self._settings.get("gui_format", "mp3")
-        aio.CONFIG["quality"] = self._settings.get("gui_quality", "V0") if adv else aio.MP3_QUALITY
+        aio.CONFIG["quality"] = self._settings.get("gui_quality", aio.MP3_QUALITY)
+        aio.CONFIG["flat"] = bool(self._settings.get("gui_flat"))
         aio.OPTIONS.update(overwrite=overwrite, dry_run=False, interactive=False)
 
     # ---- download
     def start(self, keys, overwrite=False):
-        if self._running:
-            return {"ok": False, "error": "A download is already running."}
+        """Download the ticked episodes, or add them to the download that is already running."""
         recs = [self._recs[k] for k in keys if k in self._recs]
         if not recs:
             return {"ok": False, "error": "Nothing is ticked."}
         if not self._session:
             return {"ok": False, "error": "Sign in first."}
-        folder = self._settings.get("download_dir")
+        with self._lock:
+            if self._running:
+                if not self._accepting or aio.EXTERNAL_CANCEL.is_set():
+                    return {"ok": False, "error": "Something is still finishing. Try again in a moment."}
+                have = {r["audio_path"] for r in self._batch
+                        if self._done.get(r["audio_path"]) not in ("failed", "cancelled")}
+                new = [r for r in recs if r["audio_path"] not in have]
+                for r in new:
+                    self._done.pop(r["audio_path"], None)
+                    if all(b["audio_path"] != r["audio_path"] for b in self._batch):
+                        self._batch.append(r)
+                self._queue += new
+                return {"ok": True, "queued": len(new)}
+        folder = self._folder()
         if not folder:
             return {"ok": False, "error": "Choose a download folder first."}
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError as e:
             return {"ok": False, "error": f"Cannot use that folder: {e}"}
-        self._running, self._results = True, []
+        if "download_dir" not in self._settings:
+            self._save_setting(download_dir=folder)
+        self._running, self._results, self._done = True, [], {}
+        self._batch, self._queue, self._accepting = list(recs), [], "dry-run" not in self._flags
         aio.EXTERNAL_CANCEL.clear()
         threading.Thread(target=self._run, args=(recs, folder, bool(overwrite)), daemon=True).start()
         return {"ok": True}
+
+    def _note_result(self, rec, status):
+        if status not in ("auth", "stopped"):           # those are tried again after signing in
+            self._done[rec["audio_path"]] = status
 
     def stop(self):
         aio.EXTERNAL_CANCEL.set()                       # run_parallel stops its own transfers and marks them cancelled
@@ -779,31 +843,41 @@ class Backend:
             workers = max(1, min(aio.MAX_WORKERS, int(flags.get("threads") or self._settings.get("workers")
                                                       or aio.DEFAULT_WORKERS)))
             final, pending, refreshed = {}, list(recs), False
+            aio.ON_RESULT = self._note_result
             while pending and not aio.EXTERNAL_CANCEL.is_set():
-                results = aio.run_parallel(pending, self._session, folder, want_cover, self._cache,
+                results = aio.run_parallel(list(pending), self._session, folder, want_cover, self._cache,
                                            self._catalog, max(1, min(workers, len(pending))))
                 for rec, st in results:
                     final[rec["audio_path"]] = (rec, st)
+                    self._done[rec["audio_path"]] = st
                 if any(st == "rate" for _, st in results):
                     aio.bad("The Club asked us to slow down. Stopping; wait a while before trying again.")
                     break
                 redo = [r for r, st in results if st in ("auth", "stopped")]
-                if not any(st == "auth" for _, st in results):
-                    break
-                if refreshed or not self._refresh_access():
-                    aio.bad("The Club no longer accepts this sign-in. Please sign in again.")
-                    break
-                refreshed = True
-                aio.info("Sign-in renewed; continuing.")
-                pending = redo
-            out = [final[r["audio_path"]] for r in recs if r["audio_path"] in final]
+                if any(st == "auth" for _, st in results):
+                    if refreshed or not self._refresh_access():
+                        aio.bad("The Club no longer accepts this sign-in. Please sign in again.")
+                        break
+                    refreshed = True
+                    aio.info("Sign-in renewed; continuing.")
+                    for r in redo:
+                        self._done.pop(r["audio_path"], None)
+                    pending = redo
+                    continue
+                with self._lock:                        # anything added while these were downloading?
+                    pending, self._queue = self._queue, []
+                    if not pending:
+                        self._accepting = False
+                refreshed = False
+            out = [final[r["audio_path"]] for r in self._batch if r["audio_path"] in final]
             aio.print_summary(out)
             self._results = [(aio.describe(r), r["title"], st) for r, st in out]
         except Exception as e:                                  # never leave the window stuck on "running"
             aio.log_exception()
             aio.bad(f"Unexpected error: {e}")
         finally:
-            self._running = False
+            with self._lock:
+                self._running, self._accepting, self._queue = False, False, []
 
 
 # ——— The page ———————————————————————————————————————————————————————————
@@ -834,16 +908,23 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 #signin-view h1{font-size:18px;font-weight:600;margin:0 0 12px}#signin-view textarea{width:100%;min-height:70px;margin:6px 0}
 #signin-view .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
 details summary{cursor:pointer;color:var(--mute);margin-top:12px}
-#search textarea{flex:1 1 260px;height:30px;min-height:30px;resize:vertical}
+#search textarea{flex:1 1 260px;height:30px;min-height:30px;resize:vertical;overflow:auto}
 #listhead{display:flex;gap:10px;align-items:center;padding:4px 12px;border-block:1px solid var(--line);background:var(--panel)}
 #items{flex:1 1 120px;overflow:auto;min-height:90px}
 .item{display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line)}.item:hover{background:var(--hover)}
-.item label{flex:1;padding:6px 0;cursor:pointer}.item .saved{color:var(--mute);font-size:12px}
+.item label{flex:1;min-width:0;padding:6px 0 6px 20px;cursor:pointer;display:flex;gap:8px;align-items:baseline}.item input{flex:none;align-self:center}
+.num{flex:none;width:4.8em;color:var(--mute);font-variant-numeric:tabular-nums}.name{flex:1;min-width:0}
+.state{font-size:12px;color:var(--mute)}.state.ok{color:var(--good)}.state.failed{color:var(--bad)}
+.group{display:flex;padding:8px var(--side) 4px;border-bottom:1px solid var(--line);font-weight:600}
+#browse-lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:0 24px;padding:4px var(--side) 16px}
+#browse-lists h2{font-size:13px;margin:10px 0 4px;border-bottom:1px solid var(--line);padding-bottom:4px}
+#browse-lists button{display:block;width:100%;text-align:left;background:none;border:0;padding:3px 4px;min-height:0}#browse-lists button:hover{background:var(--hover)}
+#grip{height:7px;cursor:row-resize;background:var(--panel);border-block:1px solid var(--line);touch-action:none;flex:none}#grip:hover,#grip:focus-visible{background:var(--acc)}
 .empty{color:var(--mute);padding:24px 12px;text-align:center}
-.msg{padding:0 12px}.msg:not(:empty){padding:5px 12px}.bad{color:var(--bad)}.good{color:var(--good)}.warn{color:var(--warn)}
-#folder{flex:1 1 180px}
+.msg{padding:0 12px}.msg button{margin-left:8px}.msg:not(:empty){padding:5px 12px}.bad{color:var(--bad)}.good{color:var(--good)}.warn{color:var(--warn)}
+#folder{flex:1 1 320px}
 #activity{border-top:1px solid var(--line)}#activity .bar{padding:3px 12px;background:var(--panel)}
-#log{height:130px;overflow:auto;padding:6px 12px;font:12px/1.5 Consolas,ui-monospace,monospace;white-space:pre-wrap}
+#log{height:130px;flex:none;overflow:auto;padding:6px 12px;font:12px/1.5 Consolas,ui-monospace,monospace;white-space:pre-wrap}
 .veil{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;padding:16px}
 .dialog{background:var(--bg);border:1px solid var(--line);border-radius:6px;width:100%;max-width:460px;max-height:100%;display:flex;flex-direction:column;box-shadow:0 8px 30px #0005}
 .dialog .top{display:flex;gap:8px;align-items:flex-start;padding:10px 14px;border-bottom:1px solid var(--line)}
@@ -857,10 +938,11 @@ h3{font-size:13px;font-weight:600;margin:14px 0 0}
 /* Keep everything in a centred column on wide windows; the bars' backgrounds still span the window. */
 :root{--side:max(12px,calc((100% - 1040px) / 2))}
 header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-inline:var(--side)}
+#items{min-height:60px}#activity{flex:0 0 auto}footer,header,.bar,#listhead{flex:none}#log{max-height:max(40px,calc(100vh - 420px))}
 #signin-view .msg{padding-inline:0}.empty{padding-inline:var(--side)}
 /* Larger text and click targets on big screens */
 @media (min-width:1400px) and (min-height:800px){body{font-size:15px}button,select{min-height:34px}input[type=text],input[type=password],textarea{padding:7px 9px}
- #search textarea{height:36px;min-height:36px}input[type=checkbox]{width:15px;height:15px}.item label{padding:9px 0}svg{width:18px;height:18px}.dialog{max-width:560px}#pimg{width:200px!important}#log{height:170px}}
+ #search textarea{height:36px;min-height:36px}input[type=checkbox]{width:15px;height:15px}svg{width:18px;height:18px}.dialog{max-width:560px}#pimg{width:200px!important}#log{height:170px}.item label{padding-block:9px}}
 /* Short or narrow windows */
 @media (max-height:620px){header{padding-block:4px}#log{height:80px}#search{padding-block:5px}footer{padding-block:5px}}
 @media (max-width:620px){#account #who{display:none}footer #folder{flex-basis:100%}}
@@ -868,7 +950,7 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
 #pfacts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px}#pfacts span{color:var(--mute)}#pfacts b{font-weight:400}
 #player{width:100%;margin-top:8px}#clipmsg{white-space:pre-line;overflow-wrap:anywhere}#pdev{margin-top:10px}
 </style></head><body>
-<header><b class="fill">AIO Downloader</b>
+<header><span class="fill"><b>AIO Downloader</b> <span class="mute" id="ver"></span></span>
  <span id="account" class="hide"><span id="who"></span> <button class="link" id="switch">Switch profile</button> <button class="link" id="signout">Sign out</button></span>
  <button class="icon" id="gear" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button></header>
 
@@ -881,13 +963,15 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
  <div class="msg" id="m1" style="padding-inline:0"></div></div>
 
 <div id="app-view" class="hide" style="display:flex;flex-direction:column;flex:1;min-height:0">
- <div class="bar" id="search"><textarea id="q" aria-label="Episodes to find" placeholder="Episode link, number, or title. One per line, or separated by commas."></textarea><button class="main" id="find">Search</button><button id="clear">Clear</button></div>
+ <div class="bar" id="search"><textarea id="q" rows="1" aria-label="Episodes to find" placeholder="Number, title, album, season, or episode link"></textarea><button class="main" id="find">Search</button><button id="clear">Clear</button></div>
+ <div class="msg" id="m2" role="status"></div>
  <div id="listhead"><label><input type="checkbox" id="allbox">Select all</label><span class="fill"></span><span class="mute" id="count"></span></div>
- <div id="items"></div><div class="msg" id="m2"></div>
- <div id="activity" class="hide"><div class="bar"><span class="fill">Activity</span><button class="link" id="savelog">Save</button><button class="link" id="clearlog">Clear</button></div><div id="log"></div></div>
+ <div id="items"></div>
+ <div id="activity" class="hide"><div id="grip" class="hide" role="separator" aria-orientation="horizontal" aria-label="Drag to resize the log" tabindex="0"></div>
+  <div class="bar"><span class="fill" id="progress">Activity</span><button class="link" id="details" aria-expanded="false">Show details</button><button class="link hide" id="savelog">Save</button><button class="link" id="clearlog">Clear</button></div><div id="log" class="hide"></div></div>
  <div class="msg" id="m3"></div>
  <footer><input type="text" id="folder" placeholder="Download folder" aria-label="Download folder"><button id="browse">Browse</button>
-  <select id="fmt" aria-label="Format"><option value="mp3">MP3</option><option value="m4a">M4A (original)</option></select>
+  <select id="fmt" aria-label="Format" title="File type"></select><select id="quality" aria-label="Quality" title="Quality"></select>
   <label><input type="checkbox" id="cover">Cover art</label><label><input type="checkbox" id="over">Replace existing</label>
   <button id="stop" class="hide">Stop</button><button class="main" id="go" disabled>Download</button></footer>
 </div>
@@ -899,7 +983,7 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
   <h3>Search box</h3>
   <div class="set"><span>Enter key</span><select id="enter"><option value="newline">Starts a new line (Ctrl+Enter searches)</option><option value="search">Searches (Shift+Enter for a new line)</option></select></div>
   <h3>Downloads</h3>
-  <div class="set"><span>MP3 quality</span><select id="quality"><option value="V0">Best (V0)</option><option value="V2">Smaller files (V2)</option><option value="320k">320 kbps</option></select></div>
+  <div class="set"><span>Folders</span><select id="flat"><option value="">One per album or season</option><option value="1">Everything in one folder</option></select></div>
   <div class="set"><span>Downloads at once</span><select id="threads"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div>
   <h3>Preview shows</h3><div id="fields"></div>
   <h3>Catalog</h3><div class="set"><span class="mute">Add new episodes from a browser HAR file</span><button id="upd">Choose file</button></div>
@@ -910,23 +994,47 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
   <p id="pdesc"></p><div id="pfacts"></div><p id="pdev"></p><div class="mute" id="pnote2"></div><p><button id="popen">Open on the Club website</button></p></div></div></div>
 <script>
 const $=id=>document.getElementById(id),show=(id,on)=>$(id).classList.toggle("hide",!on);
-let api,since=0,poll=null,profiles=[],pkey=null,theme="system";
+let api,since=0,poll=null,profiles=[],pkey=null,theme="system",formats={},lists=null,lastSearch=null,inBatch=new Set();
 function msg(id,t,k){const e=$(id);e.textContent=t||"";e.className="msg "+(k||"")}
 function paintAuth(s){const inn=!!s.signed_in;show("signin-view",!inn);show("app-view",inn);show("account",inn);show("out",true);show("prof",false);
  $("who").textContent=inn?s.name||"":"";show("switch",s.can_switch);show("resume",s.saved)}
 function paintTheme(){const r=document.documentElement;theme==="system"?r.removeAttribute("data-theme"):r.setAttribute("data-theme",theme);
  for(const b of $("themes").children)b.setAttribute("aria-pressed",b.dataset.t===theme)}
-function empty(){const d=document.createElement("div");d.className="empty";d.textContent="Search for episodes, or paste links from the Club.";$("items").replaceChildren(d);counts()}
-function boxes(){return [...document.querySelectorAll("#items input")]}
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+function empty(){const box=el("div");box.id="browse-lists";
+ for(const [name,title] of [["albums","Albums"],["seasons","Club seasons"],["collections","Collections"]]){const rows=lists?lists[name]:[];if(!rows.length)continue;
+  const col=el("div");col.append(el("h2","",title));
+  for(const [i,label] of rows){const b=el("button","",name==="albums"?label.replace(/^Album /,""):label);b.onclick=()=>openList(i);col.append(b)}box.append(col)}
+ if(box.children.length)$("items").replaceChildren(box);else $("items").replaceChildren(el("div","empty","Search for episodes, or paste links from the Club."));
+ $("items").scrollTop=0;counts()}
+function boxes(){return [...document.querySelectorAll("#items .item input")]}
 function ticked(){return boxes().filter(c=>c.checked).map(c=>c.dataset.k)}
-function counts(){const all=boxes(),n=ticked().length;$("count").textContent=all.length?`${n} of ${all.length} selected`:"";
- $("allbox").checked=!!n&&n===all.length;$("allbox").indeterminate=n>0&&n<all.length;$("allbox").disabled=!all.length;
- $("go").disabled=!n||poll!==null;$("go").textContent=n>1?`Download ${n}`:"Download"}
-async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$("folder").value=s.folder;$("fmt").value=s.format;
+function counts(){const all=boxes(),n=ticked().length;show("listhead",all.length>0);$("count").textContent=all.length?`${n} of ${all.length} selected`:"";
+ $("allbox").checked=!!n&&n===all.length;$("allbox").indeterminate=n>0&&n<all.length;
+ for(const g of document.querySelectorAll(".group input")){const mine=all.filter(c=>c.dataset.g===g.dataset.g),m=mine.filter(c=>c.checked).length;g.checked=m===mine.length;g.indeterminate=m>0&&m<mine.length}
+ const busy=poll!==null;$("go").disabled=!n;$("go").textContent=busy?(n>1?`Add ${n} to queue`:"Add to queue"):(n>1?`Download ${n}`:"Download");
+ for(const i of ["fmt","quality","cover","over","folder","browse","flat"])$(i).disabled=busy}
+function paintQuality(want){const f=$("fmt").value,q=formats[f];
+ const label=v=>v==="original"?"Original quality":v==="lossless"?"Lossless (large)":/^V/.test(v)?({V0:"V0 (best)",V2:"V2 (smaller)",V6:"V6 (smallest)"}[v]||v):v.replace("k"," kbps");
+ $("quality").replaceChildren(...q.map(v=>new Option(label(v),v)));$("quality").value=q.includes(want)?want:q[0]}
+function render(r){const rows=[];let last=null;
+ for(const i of r.items){if(i.group!==last){last=i.group;const h=el("label","group"),c=el("input");c.type="checkbox";c.dataset.g=i.group;
+    c.onchange=()=>{boxes().filter(b=>b.dataset.g===c.dataset.g).forEach(b=>b.checked=c.checked)};h.append(c,i.group);rows.push(h)}
+  const line=el("div","item"),l=el("label"),c=el("input"),b=el("button","","Preview"),s=el("span","state",i.exists?"Saved":"");
+  c.type="checkbox";c.checked=!i.ask;c.dataset.k=i.key;c.dataset.g=i.group;s.dataset.s=i.key;l.append(c,el("span","num",i.num),el("span","name",i.title),s);
+  b.onclick=()=>preview(i.key);line.append(l,b);rows.push(line)}
+ if(rows.length)$("items").replaceChildren(...rows);else empty();$("items").scrollTop=0;counts()}
+function report(r,again){const bits=[];if(r.unknown.length)bits.push("Not found: "+r.unknown.join("; "));if(r.ambiguous)bits.push("Several titles matched. Tick the ones you want.");
+ bits.push(...r.notes);msg("m2",bits.join("  ")||(r.items.length?"":"Nothing found."),r.unknown.length?"warn":"");
+ if(r.bonus){const b=el("button","link",`Include ${r.bonus} bonus item${r.bonus>1?"s":""}`);b.onclick=again;$("m2").append(b)}}
+async function openList(i,bonus){const r=await api.open_collection(i,!!bonus);if(!r.ok){msg("m2",r.error,"bad");return}render(r);report(r,()=>openList(i,true))}
+async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$("folder").value=s.folder;formats=s.formats;$("ver").textContent=s.version;
+ $("fmt").replaceChildren(...Object.keys(formats).map(f=>new Option(f.toUpperCase(),f)));$("fmt").value=formats[s.format]?s.format:"mp3";paintQuality(s.quality);
+ $("flat").value=s.flat?"1":"";if(s.log_height)$("log").style.height=s.log_height+"px";
  $("cover").checked=s.cover;$("stay").checked=s.stay;theme=s.theme;paintTheme();$("advanced").checked=s.advanced;show("adv",s.advanced);
- $("quality").value=s.quality;$("enter").value=s.enter||"newline";$("threads").value=s.threads;
+ $("enter").value=s.enter||"newline";$("threads").value=s.threads;
  for(const [k,label] of s.all_fields){const l=document.createElement("label"),c=document.createElement("input");c.type="checkbox";c.value=k;c.checked=s.fields.includes(k);l.append(c,label);$("fields").appendChild(l)}
- empty();if(!s.pywebview)msg("m1","pywebview is missing; only the cURL option works.","warn");
+ lists=await api.browse();empty();if(!s.pywebview)msg("m1","pywebview is missing; only the cURL option works.","warn");
  if(!s.catalog)msg("m2","catalog.json was not found next to this file.","bad");if(s.running)watch()}
 window.addEventListener("pywebviewready",init);
 $("signin").onclick=async()=>{$("signin").disabled=true;msg("m1","Finish signing in in the other window.");
@@ -946,23 +1054,17 @@ $("resume").onclick=async()=>{msg("m1","Signing in…");const r=await api.resume
 $("usecurl").onclick=async()=>{const r=await api.use_curl($("curl").value);if(!r.ok){msg("m1",r.error,"bad");return}$("curl").value="";signedIn()};
 $("signout").onclick=async()=>{await api.sign_out();$("q").value="";msg("m2","");empty();signedIn()};
 $("stay").onchange=()=>api.set_option("gui_stay",$("stay").checked);
-$("fmt").onchange=()=>api.set_option("gui_format",$("fmt").value);$("cover").onchange=()=>api.set_option("gui_cover",$("cover").checked);
+$("fmt").onchange=async()=>{await api.set_option("gui_format",$("fmt").value);paintQuality();api.set_option("gui_quality",$("quality").value)};$("cover").onchange=()=>api.set_option("gui_cover",$("cover").checked);
 $("browse").onclick=async()=>{$("folder").value=(await api.pick_folder()).folder};
 $("folder").onchange=async()=>{$("folder").value=(await api.set_folder($("folder").value)).folder};
 let searching=false;
-async function find(){if(searching)return;searching=true;$("find").disabled=true;msg("m2","Searching…");let r;
- try{r=await api.find($("q").value)}finally{searching=false;$("find").disabled=false}if(!r.ok){msg("m2",r.error,"bad");return}
- const rows=r.items.map(i=>{const line=document.createElement("div"),l=document.createElement("label"),c=document.createElement("input"),b=document.createElement("button");
-  line.className="item";c.type="checkbox";c.checked=!i.ask;c.dataset.k=i.key;l.append(c,i.label);
-  if(i.exists){const t=document.createElement("span");t.className="saved";t.textContent="  Saved";l.append(t)}
-  b.textContent="Preview";b.onclick=()=>preview(i.key);line.append(l,b);return line});
- if(rows.length)$("items").replaceChildren(...rows);else empty();counts();
- const bits=[];if(r.unknown.length)bits.push("Not found: "+r.unknown.join("; "));if(r.ambiguous)bits.push("Several titles matched. Select the ones you want.");
- bits.push(...r.notes);
- msg("m2",bits.join("  ")||(r.items.length?"":"Nothing found."),r.unknown.length?"warn":"")}
-$("find").onclick=find;
+async function find(bonus){if(searching)return;searching=true;$("find").disabled=true;msg("m2","Searching…");let r;
+ const text=bonus===true?lastSearch:$("q").value;
+ try{r=await api.find(text,bonus===true)}finally{searching=false;$("find").disabled=false}if(!r.ok){msg("m2",r.error,"bad");return}
+ lastSearch=text;render(r);report(r,()=>find(true))}
+$("find").onclick=()=>find();
 const enterSearches=()=>$("advanced").checked&&$("enter").value==="search";
-function grow(){const q=$("q");q.style.height="auto";q.style.height=Math.min(q.scrollHeight+2,160)+"px"}
+function grow(){const q=$("q");if(!q.value.includes("\n")&&q.scrollHeight<=q.clientHeight+2)return;q.style.height="auto";q.style.height=Math.min(q.scrollHeight+2,160)+"px"}
 $("q").oninput=grow;
 $("q").onkeydown=e=>{if(e.key!=="Enter"||e.isComposing)return;
  if(e.ctrlKey||e.metaKey||(enterSearches()&&!e.shiftKey)){e.preventDefault();find()}};
@@ -970,17 +1072,25 @@ $("enter").onchange=()=>api.set_option("gui_enter",$("enter").value);
 $("clear").onclick=()=>{$("q").value="";$("q").style.height="";msg("m2","");msg("m3","");empty();$("q").focus()};
 $("items").onchange=counts;
 $("allbox").onchange=()=>{boxes().forEach(c=>c.checked=$("allbox").checked);counts()};
-$("clearlog").onclick=()=>{$("log").replaceChildren();msg("m3","");if(poll===null)show("activity",false)};
+function details(open){show("log",open);show("grip",open);show("savelog",open);$("details").textContent=open?"Hide details":"Show details";$("details").setAttribute("aria-expanded",open)}
+$("details").onclick=()=>details($("log").classList.contains("hide"));
+$("clearlog").onclick=()=>{$("log").replaceChildren();msg("m3","");if(poll===null){show("activity",false);$("progress").textContent="Activity"}};
 $("savelog").onclick=async()=>{const r=await api.save_log();msg("m3",r.ok?"Saved to "+r.path:r.error,r.ok?"good":"bad")};
-$("go").onclick=async()=>{const keys=ticked();await api.set_folder($("folder").value);since=(await api.log(0)).n;
- const r=await api.start(keys,$("over").checked);if(!r.ok){msg("m3",r.error,"bad");return}msg("m3","");watch()};
+function logHeight(h){h=Math.max(50,Math.min(h,innerHeight-320));$("log").style.height=h+"px";return Math.round(h)}
+$("grip").onpointerdown=e=>{const from=e.clientY,h=$("log").offsetHeight,g=$("grip");g.setPointerCapture(e.pointerId);
+ g.onpointermove=m=>logHeight(h+from-m.clientY);g.onpointerup=u=>{g.onpointermove=g.onpointerup=null;api.set_option("gui_log_height",logHeight(h+from-u.clientY))}};
+$("grip").onkeydown=e=>{if(e.key!=="ArrowUp"&&e.key!=="ArrowDown")return;e.preventDefault();api.set_option("gui_log_height",logHeight($("log").offsetHeight+(e.key==="ArrowUp"?20:-20)))};
+$("go").onclick=async()=>{const keys=ticked();
+ if(poll===null){await api.set_folder($("folder").value);since=(await api.log(0)).n}
+ const r=await api.start(keys,$("over").checked);if(!r.ok){msg("m3",r.error,"bad");return}
+ if(poll===null){msg("m3","");watch()}else{msg("m3",r.queued?`Added ${r.queued} to the queue.`:"Those are already in the queue.");boxes().forEach(c=>c.checked=false);counts()}};
 $("stop").onclick=()=>api.stop();
 $("gear").onclick=()=>show("settings",true);$("sclose").onclick=()=>show("settings",false);
 $("themes").onclick=e=>{const b=e.target.closest("button");if(!b)return;theme=b.dataset.t;paintTheme();api.set_option("gui_theme",theme)};
 $("advanced").onchange=()=>{show("adv",$("advanced").checked);api.set_option("gui_advanced",$("advanced").checked)};
-$("quality").onchange=()=>api.set_option("gui_quality",$("quality").value);$("threads").onchange=()=>api.set_option("workers",Number($("threads").value));
+$("quality").onchange=()=>api.set_option("gui_quality",$("quality").value);$("flat").onchange=()=>api.set_option("gui_flat",!!$("flat").value);$("threads").onchange=()=>api.set_option("workers",Number($("threads").value));
 $("fields").onchange=()=>api.set_option("gui_fields",[...$("fields").querySelectorAll("input:checked")].map(c=>c.value));
-$("upd").onclick=async()=>{since=(await api.log(0)).n;const r=await api.update_catalog();if(!r.ok){msg("m3",r.error,"bad")}else{watch()}show("settings",false)};
+$("upd").onclick=async()=>{since=(await api.log(0)).n;const r=await api.update_catalog();if(!r.ok){msg("m3",r.error,"bad")}else{details(true);watch("Updating the catalog…")}show("settings",false)};
 function stopClip(){const a=$("player");a.pause();a.removeAttribute("src");a.load();show("player",false);show("playclip",true);$("playclip").disabled=false;$("clipmsg").textContent=""}
 async function preview(k){pkey=k;stopClip();show("modal",true);show("pimg",false);show("pclip",false);
  $("ptitle").textContent="Loading…";for(const i of ["palbum","pdesc","pdev","pfacts","pnote2"])$(i).textContent="";
@@ -994,13 +1104,22 @@ function shut(){pkey=null;stopClip();show("modal",false)}
 $("pclose").onclick=shut;$("modal").onclick=e=>{if(e.target===$("modal"))shut()};$("settings").onclick=e=>{if(e.target===$("settings"))show("settings",false)};
 addEventListener("keydown",e=>{if(e.key==="Escape"){shut();show("settings",false)}});
 $("popen").onclick=()=>api.open_club(pkey);
-function watch(){show("activity",true);show("stop",true);clearInterval(poll);poll=setInterval(tick,700);counts();tick()}
+const STATE={ok:"Saved",skipped:"Already saved",failed:"Failed",cancelled:"Stopped",rate:"Not downloaded",auth:"Not downloaded",stopped:"Not downloaded"};
+function watch(title){show("activity",true);show("stop",true);$("progress").textContent=title||"Starting…";inBatch=new Set();clearInterval(poll);poll=setInterval(tick,700);counts();tick()}
+function paintRows(r,running){const batch=new Set(r.batch);
+ for(const s of document.querySelectorAll("#items .state")){const k=s.dataset.s,st=r.done[k];if(!batch.has(k))continue;
+  s.textContent=st?STATE[st]:running?"Waiting":"";s.className="state "+(st||"");
+  if(st==="ok"||st==="skipped"){const c=boxes().find(c=>c.dataset.k===k);if(c&&c.checked&&!inBatch.has(k))c.checked=false}
+  if(st)inBatch.add(k);else inBatch.delete(k)}}
 async function tick(){const r=await api.log(since);since=r.n;const L=$("log");
- for(const [k,t] of r.lines){const d=document.createElement("div");d.className=k;d.textContent=t;L.appendChild(d)}
+ for(const [k,t] of r.lines){const d=el("div",k,t);L.appendChild(d)}
  if(r.lines.length)L.scrollTop=L.scrollHeight;
- if(!r.running&&poll!==null){clearInterval(poll);poll=null;show("stop",false);counts();
-  const n=w=>r.results.filter(x=>x[2]==w).length;
-  if(r.results.length)msg("m3",`${n("ok")} downloaded, ${n("skipped")} already saved, ${n("failed")} failed.`,n("failed")?"warn":"good")}}
+ const total=r.batch.length,done=Object.keys(r.done).length;if(total)$("progress").textContent=`${done} of ${total} done`;
+ paintRows(r,r.running);counts();
+ if(!r.running&&poll!==null){clearInterval(poll);poll=null;show("stop",false);if(!total)$("progress").textContent="Activity";counts();
+  const n=w=>r.results.filter(x=>x[2]==w).length,bad=r.results.filter(x=>x[2]==="failed").map(x=>x[0]);
+  if(r.results.length)msg("m3",`${n("ok")} downloaded, ${n("skipped")} already saved, ${n("failed")} failed.`
+    +(bad.length?` Couldn't get ${bad.slice(0,6).join(", ")}. Try again.`:"")+(n("skipped")?" Tick Replace existing to save those again.":""),n("failed")?"warn":"good")}}
 </script></body></html>"""
 
 

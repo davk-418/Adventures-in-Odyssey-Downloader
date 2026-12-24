@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-AIO Downloader V7  (Windows 10/11, run from cmd)
+AIO Downloader V7.2  (Windows 10/11, run from cmd)
 
 Two ways to work, both ending in the same pipeline:
 
@@ -40,7 +40,7 @@ after its album or Club season, inside your download folder:
                 (always a baseline RGB JPEG, longest side 800 px)
 
 Output: MP3 by default (VBR V0, ~245 kbps; the source is AAC 256k, so 320k CBR only made bigger files).
-        --format m4a keeps the original AAC audio with no re-encode at all.
+        --format m4a keeps the original AAC audio with no re-encode at all. Also m4b, opus, ogg, flac, wav.
 
 Unattended use:
     python AIO_Downloader_V7.py --select "886-897" --curl-file session.txt --dir D:\AIO --log run.txt
@@ -102,7 +102,20 @@ CATALOG_STALE_DAYS = 60            # warn when catalog.json is older than this
 EXPECTED_CATALOG_VERSION = 2
 DURATION_TOLERANCE_SECONDS = 3.0   # a finished file may be this much shorter than the download
 STALE_PART_SECONDS = 600           # leftover temp files older than this are removed at startup
-CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY}
+CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "flat": False}    # flat: no album/season folders
+VERSION = "V7.2"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+
+# Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
+# nothing sounds better than m4a "original"; the other choices trade size or compatibility.
+FORMATS = {
+    "mp3":  ["V0", "V1", "V2", "V4", "V6", "320k", "256k", "192k", "128k", "96k", "64k"],
+    "m4a":  ["original", "192k", "128k", "96k", "64k"],
+    "m4b":  ["original", "192k", "128k", "96k", "64k"],          # audiobook players remember the position
+    "opus": ["128k", "96k", "64k", "48k", "32k"],
+    "ogg":  ["192k", "160k", "128k", "96k", "64k"],
+    "flac": ["lossless"],
+    "wav":  ["lossless"],
+}
 OPTIONS = {"overwrite": False, "dry_run": False, "interactive": True}
 
 # ——— Pre-req checks ————————————————————————————————————————————————————
@@ -296,12 +309,12 @@ def read_text_file(path):
 
 
 def valid_quality(value):
-    return bool(re.fullmatch(r"[Vv][0-9]|\d{2,3}k?", value))
+    return bool(re.fullmatch(r"[Vv][0-9]|\d{2,3}k?|original|lossless", value))
 
 
 def quality_arg(value):
     if not valid_quality(value):
-        raise argparse.ArgumentTypeError("use V0 (best) to V9, or a bitrate such as 320k")
+        raise argparse.ArgumentTypeError("use V0 (best) to V9, a bitrate such as 128k, or original")
     return value
 
 
@@ -329,7 +342,7 @@ def ask(prompt, valid=None):
     """Read a line. 'q' quits. If `valid` is given, only those answers (lowercase) are accepted."""
     while True:
         resp = input(prompt).strip()
-        if resp.lower() == "q":
+        if resp.lower() in ("q", "quit", "exit"):
             print("Exiting.")
             sys.exit(0)
         if valid is None:
@@ -526,7 +539,8 @@ def split_club_seasons(episodes):
     seasons, changed = {}, 0
     for e in episodes:
         c = e.get("collection") or {}
-        m = CLUB_HALF_NAME.search(str(c.get("title") or ""))
+        title = str(c.get("title") or "")
+        m = None if "soundtrack" in title.lower() else CLUB_HALF_NAME.search(title)     # score music is not a season
         if c.get("kind") == "club_season":
             seasons.setdefault(c.get("number"), []).append((0, c.get("track") or 0, e))
         elif m:
@@ -667,7 +681,7 @@ def build_filename(rec):
 def collection_folder(rec):
     """Folder (inside the download folder) for this item: its album or Club season."""
     tag = album_tag(rec.get("collection"))
-    return safe_filename(tag) if tag else ""
+    return safe_filename(tag) if tag and not CONFIG["flat"] else ""
 
 
 def is_bonus_rec(rec):
@@ -955,45 +969,107 @@ def quality_args(quality):
 
 
 def out_ext():
-    return ".m4a" if CONFIG["format"] == "m4a" else ".mp3"
+    return "." + CONFIG["format"]
+
+
+def effective_quality(fmt=None, quality=None):
+    """The quality actually used: V levels are MP3 only, "original" means no re-encode (m4a/m4b)."""
+    fmt, quality = fmt or CONFIG["format"], str(quality or CONFIG["quality"]).strip()
+    default = FORMATS[fmt][0]
+    if default == "lossless":
+        return default
+    m = re.fullmatch(r"(\d{2,3})k?", quality, re.I)
+    if m:
+        return f"{m.group(1)}k"
+    if fmt == "mp3" and re.fullmatch(r"[Vv][0-9]", quality):
+        return quality.upper()
+    return default
 
 
 def plan_audio(source_codec):
     """Returns (copy_audio, text for the progress line) for the chosen output format."""
-    if CONFIG["format"] == "m4a":
-        copy = source_codec == "aac"
-        return copy, "Copying audio (no re-encode)..." if copy else "Converting to AAC 256k, tagging..."
-    copy = source_codec == "mp3"
-    return copy, "Copying audio..." if copy else f"Converting to MP3 ({CONFIG['quality']}), tagging..."
+    fmt, quality = CONFIG["format"], effective_quality()
+    if fmt in ("m4a", "m4b") and quality == "original":
+        if source_codec == "aac":
+            return True, "Copying audio (no re-encode)..."
+        return False, "Converting to AAC 256k, tagging..."
+    if fmt == "mp3" and source_codec == "mp3":
+        return True, "Copying audio..."
+    detail = "" if quality == "lossless" else f" ({quality})"
+    return False, f"Converting to {fmt.upper()}{detail}, tagging..."
+
+
+def jpeg_size(data):
+    i = 2
+    while i + 9 < len(data) and data[i] == 0xFF:
+        marker, length = data[i + 1], int.from_bytes(data[i + 2:i + 4], "big")
+        if 0xC0 <= marker <= 0xC3:
+            return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+        i += 2 + length
+    return 0, 0
+
+
+def write_ogg_metadata(path, tags, cover):
+    """Ogg and Opus keep the cover inside a text tag, too long for a Windows command line, so use a file."""
+    values = {k: v for k, v in tags.items() if v}
+    if cover:
+        data = Path(cover).read_bytes()
+        width, height = jpeg_size(data)
+        block = b"".join(n.to_bytes(4, "big") for n in (3, 10)) + b"image/jpeg" \
+            + b"".join(n.to_bytes(4, "big") for n in (0, width, height, 24, 0, len(data))) + data
+        values["METADATA_BLOCK_PICTURE"] = base64.b64encode(block).decode("ascii")
+    escape = lambda v: re.sub(r"([=;#\\\n])", r"\\\1", str(v))
+    Path(path).write_text(";FFMETADATA1\n" + "".join(f"{k}={escape(v)}\n" for k, v in values.items()),
+                          encoding="utf-8", newline="\n")
+
+
+def meta_path(out):
+    return Path(str(out)[:-len(".part")] + ".meta.part" if str(out).endswith(".part") else str(out) + ".meta.part")
 
 
 def build_audio_cmd(src, cover, out, tags, copy_audio):
-    m4a = CONFIG["format"] == "m4a"
+    fmt, quality = CONFIG["format"], effective_quality()
+    mp4, ogg = fmt in ("m4a", "m4b"), fmt in ("opus", "ogg")
+    if fmt == "wav":                                         # WAV files cannot hold a picture
+        cover = None
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(src)]
-    if cover:
+    if ogg:
+        write_ogg_metadata(meta_path(out), tags, cover)
+        cmd += ["-f", "ffmetadata", "-i", str(meta_path(out))]
+    elif cover:
         cmd += ["-i", str(cover)]
     cmd += ["-map", "0:a:0"]
-    if cover:
+    if cover and not ogg:
         cmd += ["-map", "1:v:0"]
     cmd += ["-map_metadata", "-1"]
+    if ogg:
+        cmd += ["-map_metadata:s:a:0", "1:g"]
     if copy_audio:
         cmd += ["-c:a", "copy"]
-    elif m4a:
-        cmd += ["-c:a", "aac", "-b:a", "256k"]
+    elif mp4:
+        cmd += ["-c:a", "aac", "-b:a", "256k" if quality == "original" else quality]
+    elif ogg:
+        cmd += ["-c:a", "libopus" if fmt == "opus" else "libvorbis", "-b:a", quality]
+    elif fmt == "flac":
+        cmd += ["-c:a", "flac"]
+    elif fmt == "wav":
+        cmd += ["-c:a", "pcm_s16le"]
     else:
-        cmd += ["-c:a", "libmp3lame"] + quality_args(CONFIG["quality"])
-    if cover:
+        cmd += ["-c:a", "libmp3lame"] + quality_args(quality)
+    if cover and not ogg:
         cmd += ["-c:v", "copy", "-disposition:v:0", "attached_pic"]
-        if not m4a:
+        if not mp4:
             cmd += ["-metadata:s:v:0", "title=Cover", "-metadata:s:v:0", "comment=Cover (front)"]
-    if m4a:
-        cmd += ["-movflags", "+faststart", "-fflags", "+bitexact"]
-    else:   # bitexact: no encoder tag
-        cmd += ["-id3v2_version", "3", "-write_id3v1", "0", "-fflags", "+bitexact"]
-    for key, value in tags.items():
-        if value:
-            cmd += ["-metadata", f"{key}={value}"]
-    cmd += ["-f", "ipod" if m4a else "mp3", str(out)]
+    if mp4:
+        cmd += ["-movflags", "+faststart"]
+    elif fmt == "mp3":
+        cmd += ["-id3v2_version", "3", "-write_id3v1", "0"]
+    cmd += ["-fflags", "+bitexact"]                          # no encoder tag
+    if not ogg:
+        for key, value in tags.items():
+            if value:
+                cmd += ["-metadata", f"{key}={value}"]
+    cmd += ["-f", "ipod" if mp4 else fmt, str(out)]
     return cmd
 
 
@@ -1086,8 +1162,11 @@ def build_session(got, token, pin):
 def prompt_session(reason):
     """Ask for a cURL (any request to the Club API). Returns a headers dict, or None if skipped."""
     print(reason)
-    print("In browser: app.adventuresinodyssey.com > DevTools > Network > right-click a request to fotf.my.site.com >")
-    print("Copy > Copy as cURL (Windows). Paste here, then press Enter twice (Enter alone to skip).")
+    print("  1. In your browser, sign in at https://app.adventuresinodyssey.com/")
+    print("  2. Press F12, open the Network tab, reload the page, and type fotf in the filter box.")
+    print("  3. Right-click a request to fotf.my.site.com > Copy > Copy as cURL (Windows).")
+    print("  4. Paste it here and press Enter twice. (Enter alone skips.)")
+    print("A cURL lets this program use your sign-in; it is not saved. Prefer a Sign in button? Use AIO_Downloader_GUI.py.")
     lines = []
     while True:
         line = input()
@@ -1338,18 +1417,36 @@ def expand_group_lists(text):
     return GROUP_LIST.sub(lambda m: m.group(1) + " " + re.sub(r"\s*[,&]\s*", " and ", m.group(2)), text)
 
 
-def rec_line(rec):
-    number = f"#{rec['number']:04d}{rec.get('suffix') or ''}" if rec.get("number") is not None else "-"
-    return f"{number:<7} {rec['title']}  [{album_tag(rec.get('collection')) or '?'}]"
+def rec_number(rec):
+    return f"#{rec['number']:04d}{rec.get('suffix') or ''}" if rec.get("number") is not None else "-"
+
+
+def rec_line(rec, group=True):
+    tag = f"  [{album_tag(rec.get('collection')) or '?'}]" if group else ""
+    return f"{rec_number(rec):<7} {rec['title']}{tag}"
+
+
+def memberships(rec):
+    """Every list an item belongs to. The first is its home (album or season, which names its folder and tags);
+    "also" holds the Club's extra collections that repeat it."""
+    return ([rec["collection"]] if rec.get("collection") else []) + list(rec.get("also") or [])
+
+
+def collection_key(c):
+    return (c.get("kind"), c.get("number"), c.get("title"))
+
+
+def position_in(rec, key):
+    """The item's entry for one list (with its track numbers there), or None."""
+    return next((c for c in memberships(rec) if collection_key(c) == key), None)
 
 
 def build_collections(episodes):
     """One entry per album, Club season and special collection, with the names people may call it."""
     seen = {}
     for e in episodes:
-        c = e.get("collection")
-        if c:
-            key = (c.get("kind"), c.get("number"), c.get("title"))
+        for c in memberships(e):
+            key = collection_key(c)
             seen.setdefault(key, {"key": key, "kind": c.get("kind"), "number": c.get("number"),
                                   "title": c.get("title"), "label": album_tag(c), "names": []})
     for col in seen.values():
@@ -1363,6 +1460,10 @@ def build_collections(episodes):
                     names += [tuple(stem(t) for t in fold(a).split()) for a in extras]
             if len(toks) >= 2:
                 names.append((("".join(t[0] for t in toks)),))
+        if toks[-1:] == ["soundtrack"]:                  # "season 7 soundtrack" as well as the full name
+            names += [tuple(stem(t) for t in toks if t != "club"), tuple(stem(t) for t in toks if t not in ("club", "season"))]
+        if toks[:1] == ["odyssey"] and len(toks) > 2:    # "studio insiders"
+            names.append(tuple(stem(t) for t in toks[1:]))
         col["names"] = [n for n in names if n]
     return list(seen.values())
 
@@ -1613,6 +1714,14 @@ def decide(hits, term):
     term.records, term.ask = recs, True
 
 
+EXTRA_WORDS = re.compile(r"soundtrack|score|podcast|free|woo?ton'?s? whirled", re.I)
+
+
+def is_extra(rec):
+    title = str((rec.get("collection") or {}).get("title") or "")
+    return bool(re.search(r"Soundtrack|Free Podcast|Whirled History", title))
+
+
 def _search_term(text, catalog, strip, use_named):
     P = parse_query(text, catalog, strip, use_named)
     T = Term()
@@ -1622,25 +1731,29 @@ def _search_term(text, catalog, strip, use_named):
     content = has_content(words)
     has_groups = bool(P["groups"] or named)
 
-    def group_index(rec):
-        c = rec.get("collection") or {}
-        for gi, (kind, num) in enumerate(P["groups"]):
-            if c.get("kind") == kind and c.get("number") == num:
-                return gi
+    def placed(rec):
+        """(which of the asked-for groups, the item's entry there) or (None, {})."""
+        for c in memberships(rec):
+            for gi, (kind, num) in enumerate(P["groups"]):
+                if c.get("kind") == kind and c.get("number") == num:
+                    return gi, c
         for gi, col in enumerate(named):
-            if (c.get("kind"), c.get("number"), c.get("title")) == col["key"]:
-                return len(P["groups"]) + gi
-        return None
+            c = position_in(rec, col["key"])
+            if c:
+                return len(P["groups"]) + gi, c
+        return None, {}
+
+    def group_index(rec):
+        return placed(rec)[0]
 
     def hint_ok(rec):
-        return not P["hints"] or (rec.get("collection") or {}).get("kind") in P["hints"]
+        return not P["hints"] or any(c.get("kind") in P["hints"] for c in memberships(rec))
 
     # "season 7 episode 3" = the third episode of the season; otherwise "episode 891" is a catalog number
     refs = list(P["numbers"])
     tracks = [v for vals in P["tracks"] for v in vals]
     for vals in P["epnums"]:
-        in_group = [r for r in records if group_index(r) is not None and (r.get("collection") or {}).get("main_track")
-                    in vals] if has_groups else []
+        in_group = [r for r in records if placed(r)[1].get("main_track") in vals] if has_groups else []
         if in_group:
             tracks += vals
         else:
@@ -1700,10 +1813,9 @@ def _search_term(text, catalog, strip, use_named):
             scoped = [r for r in found if group_index(r) is not None]
             plain = [ref[1] for ref in refs if ref[0] == "one" and not ref[2]]
             if not scoped and plain:                 # "ttc 3", "album 57 5": the 3rd / 5th one of that collection
-                alt = [r for r in records if group_index(r) is not None
-                       and (r.get("collection") or {}).get("main_track") in plain]
+                alt = [r for r in records if placed(r)[1].get("main_track") in plain]
                 if alt:
-                    scoped = sorted(alt, key=lambda r: (group_index(r), r["collection"].get("track") or 0))
+                    scoped = sorted(alt, key=lambda r: (group_index(r), placed(r)[1].get("track") or 0))
                     T.unknown = [u for u in T.unknown if not u.startswith("#")]
                     T.notes.append("Read " + ", ".join(map(str, plain)) + " as the episode's position in that album or season.")
             if found and not scoped:
@@ -1724,8 +1836,8 @@ def _search_term(text, catalog, strip, use_named):
     if has_groups:
         pool = [r for r in records if group_index(r) is not None and hint_ok(r)]
         if tracks:
-            pool = [r for r in pool if (r["collection"].get("main_track") or 0) in tracks]
-        pool.sort(key=lambda r: (group_index(r), r["collection"].get("track") or 0))
+            pool = [r for r in pool if (placed(r)[1].get("main_track") or 0) in tracks]
+        pool.sort(key=lambda r: (group_index(r), placed(r)[1].get("track") or 0))
         if not pool:
             T.unknown.append(text.strip() + " (nothing there)")
             T.definite = True
@@ -1744,7 +1856,7 @@ def _search_term(text, catalog, strip, use_named):
             return T
         if P["bonus_only"]:
             T.records = [r for r in pool if is_bonus_rec(r)]
-        elif P["include_bonus"]:
+        elif P["include_bonus"] or INCLUDE_BONUS or all(is_bonus_rec(r) for r in pool):   # e.g. Odyssey Songs
             T.records = pool
         else:
             T.records = [r for r in pool if not is_bonus_rec(r)]
@@ -1759,11 +1871,18 @@ def _search_term(text, catalog, strip, use_named):
         if P["hints"] or P["bonus_only"]:
             T.unknown.append(text.strip() + " (which album or season? e.g. 'club season 7', 'album 57')")
         return T
-    hits = title_search(pool, words, catalog, T)
+    # soundtracks, podcast copies and reruns stay out of title searches unless asked for (or nothing else matches)
+    if not EXTRA_WORDS.search(text):
+        usual = [r for r in pool if not is_extra(r)]
+        hits = title_search(usual, words, catalog, T)
+        if not hits:
+            hits = title_search(pool, words, catalog, T)
+    else:
+        hits = title_search(pool, words, catalog, T)
     if hits:
         decide(hits, T)
         return T
-    near = closest_titles(pool, words)
+    near = closest_titles([r for r in pool if not is_extra(r)], words)
     if near:
         T.records, T.ask, T.closest = near, True, True
     return T
@@ -1794,6 +1913,7 @@ class Selection:
         self.parts = []          # ("recs", [records])  or  ("ask", term, [records], closest)
         self.unknown, self.notes = [], []
         self.skipped_bonus = 0
+        self.confirm = set()     # single matches made from words alone (audio paths)
 
 
 # ——— Pasted links: https://app.adventuresinodyssey.com/content/<id> ————————————————
@@ -1952,6 +2072,9 @@ def add_term(sel, term, t, force_menu):
             sel.parts.append(("ask", term, t.records, t.closest))
         else:
             sel.parts.append(("recs", t.records))
+            if len(t.records) == 1 and not re.search(r"\d|\b(album|season|club|episode)\b", term, re.I) \
+                    and fold(term) != fold(t.records[0]["title"]):
+                sel.confirm.add(t.records[0]["audio_path"])
 
 
 def resolve_parts(sel, chooser):
@@ -1990,8 +2113,12 @@ def show_matches(term, matches, closest):
         warn(f"\nNo exact match for \"{term}\". Closest titles:")
     else:
         info(f"\n\"{term}\" matches {len(matches)}:")
+    heading = None
     for i, r in enumerate(matches[:MENU_LIMIT], 1):
-        info(f"  {i:>2}. {rec_line(r)}")
+        if album_tag(r.get("collection")) != heading:
+            heading = album_tag(r.get("collection"))
+            info(f"  {heading or 'Other'}")
+        info(f"    {i:>2}. {rec_line(r, group=False)}")
     if len(matches) > MENU_LIMIT:
         info(f"  ... and {len(matches) - MENU_LIMIT} more. Add a word or an album name to narrow it down.")
 
@@ -2077,6 +2204,11 @@ def run_single(rec, session, base_dir, want_cover, cache_dir, catalog):
         return "failed"
 
 
+ON_RESULT = None            # the window app sets this to hear how each episode ended
+INCLUDE_BONUS = False       # the window app's "include bonus items" link
+KEY_HINT = True             # "Press q to cancel" (the window app has a Stop button instead)
+
+
 def run_parallel(recs, session, base_dir, want_cover, cache_dir, catalog, workers):
     """Several episodes at once. No prompts: existing files are skipped and a missing cover is left out."""
     total = len(recs)
@@ -2125,7 +2257,7 @@ def run_parallel(recs, session, base_dir, want_cover, cache_dir, catalog, worker
         stop_new.set()
         terminate_active()
 
-    info(f"Downloading {total} episodes ({workers} at a time). Press q to cancel.")
+    info(f"Downloading {total} episode{'s' if total != 1 else ''} ({workers} at a time)." + (" Press q to cancel." if KEY_HINT else ""))
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futures = [ex.submit(work, i, rec) for i, rec in enumerate(recs)]
         pending = set(futures)
@@ -2136,6 +2268,8 @@ def run_parallel(recs, session, base_dir, want_cover, cache_dir, catalog, worker
                     if not f.cancelled():
                         i, st = f.result()
                         results[i] = st
+                        if ON_RESULT:
+                            ON_RESULT(recs[i], st)
                 if q_pressed() or EXTERNAL_CANCEL.is_set():
                     cancel_all("Cancelled." if EXTERNAL_CANCEL.is_set() else "q pressed.")
                     for f in list(pending):
@@ -2174,12 +2308,16 @@ def print_summary(results):
 
 def dry_run_report(selection, base_dir):
     """List what would be saved, without touching the network."""
-    new = 0
+    new, heading = 0, None
     for rec in selection:
         path = target_path(rec, base_dir)
         there = path.exists() and not OPTIONS["overwrite"]
         new += not there
-        info(f"  {'exists, would skip' if there else 'would download':18s} {os.path.relpath(path, base_dir)}")
+        folder = collection_folder(rec)
+        if folder != heading:
+            heading = folder
+            info(f"{folder or 'Download folder'}")
+        info(f"  {path.name}" + ("   (already there, would skip)" if there else ""))
     info(f"\nDry run: {new} would be downloaded, {len(selection) - new} already there. Nothing was downloaded.")
 
 
@@ -2342,7 +2480,7 @@ def process_item(item, base_dir, want_cover, cache_dir, catalog, rec=None,
         say("good", f"Done: {shown}" + ("" if cover_file else "  (no cover)"))
         return "ok"
     finally:
-        for leftover in (part, tmp_out):
+        for leftover in (part, tmp_out, meta_path(tmp_out)):
             try:
                 if leftover.exists():
                     leftover.unlink()
@@ -2440,7 +2578,7 @@ def extract_flags(text):
         if QUERY_FLAGS[name] and not value and i < len(toks):
             value, i = toks[i], i + 1
         if QUERY_FLAGS[name]:
-            ok = {"format": value.lower() in ("mp3", "m4a"),
+            ok = {"format": value.lower() in FORMATS,
                   "quality": valid_quality(value),
                   "cover": value.lower() in ("y", "n", "yes", "no"),
                   "threads": value.isdigit() and int(value) >= 1}[name]
@@ -2492,21 +2630,34 @@ def explore(session, rec):
 
 
 HELP_TEXT = """
-What you can type (mix them with commas):
-  891                 one episode            886-897 / 886 to 897     a range (main episodes only)
-  167a                a bonus item           album 57 / club season 7 / season 7 / club 7   a whole album or season
-  heroes              an album by name       family portraits / ttc / harley / darien   a special collection
-  cars trains         part of a title        club season 7 unsinkable   a title inside one album or season
-  season 7 episode 3  the 3rd one of a season     albums 5, 6   or   club seasons 3 to 5
-  album 57 with bonus     include the bonus items     album 57 bonus   only the bonus items
-  https://app.adventuresinodyssey.com/content/<id>   paste an episode link (newer than the catalog? it is looked up live)
-When a title matches several episodes you pick from a list.
-Options go at the end of any selection and apply to that one only:
-  --dry-run (list the files, download nothing)   --overwrite   --format m4a|mp3   --quality V0|V2|320k
-  --cover y|n   --threads 4          e.g.  club season 7, ttc 3 --dry-run     then run it again without the flag
-Commands:  f <words> = just search and pick     d 500 = diagnose an episode     x 500 = show every field the Club returns     t 4 = threads
-           s = new session     p = paste one cURL     check = check the catalog     refresh = rebuild it
-           h = this help     q = quit
+Type what you want. Separate several with commas.
+  891                  one episode
+  886-897              a range
+  album 57             a whole album
+  club season 7        a whole Club season
+  cars trains          part of a title
+  an episode link from the Club website
+
+Change what gets saved (remembered next time):
+  folder               pick another download folder
+  format m4a           mp3, m4a, m4b, opus, ogg, flac or wav      quality V2    (type: quality  to list them)
+  cover n              no cover art                               folders off   everything in one folder
+
+q quits.   h more shows the rest.
+"""
+
+HELP_MORE = """
+More to type:
+  167a                 a bonus item              album 57 with bonus / album 57 bonus
+  season 7 episode 3   the 3rd one of a season   albums 5, 6  /  club seasons 3 to 5
+  heroes, ttc, darien  albums and special collections by name
+  club season 7 unsinkable                       a title inside one album or season
+Options at the end of a line apply to that line only:
+  --dry-run (list, download nothing)  --overwrite  --format m4a  --quality 128k  --cover n  --threads 4
+Commands:
+  f <words> search and pick     s new cURL        p one episode from its cURL     t 4 downloads at once
+  check the catalog             refresh rebuild it from a .har file
+  d 500 diagnose an episode     x 500 show every field the Club returns
 """
 
 
@@ -2592,43 +2743,68 @@ def refresh_catalog(path):
     return load_catalog(path)
 
 
+def change_setting(name, value, settings):
+    """The console commands "cover n", "format m4a", "quality V2", "folders off". True if understood."""
+    if name == "cover" and value in ("y", "n", "yes", "no", "on", "off"):
+        settings["cover"] = value in ("y", "yes", "on")
+    elif name == "folders" and value in ("on", "off"):
+        settings["flat"] = value == "off"
+    elif name == "format" and value in FORMATS:
+        settings["format"] = value
+    elif name == "quality" and value and valid_quality(value):
+        settings["quality"] = value
+    elif name in ("format", "quality") and not value:
+        info("Formats and qualities: " + "; ".join(f"{f} ({', '.join(q)})" for f, q in FORMATS.items()))
+    else:
+        return False
+    return True
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="AIO Downloader V7")
-    ap.add_argument("--catalog", default=str(app_dir() / "catalog.json"))
-    ap.add_argument("--settings", default=str(app_dir() / "aio_settings.json"))
+    ap.add_argument("--catalog", default=str(app_dir() / "catalog.json"), help="episode list to use")
+    ap.add_argument("--settings", default=str(app_dir() / "aio_settings.json"), help="where your choices are remembered")
+    ap.add_argument("--version", action="version", version=f"AIO Downloader {VERSION}")
+    ap.add_argument("--flat", action="store_true", help="put every file in the download folder, no album/season folders")
     ap.add_argument("--dir", help="download folder for this run only (skips the prompt, not remembered)")
     ap.add_argument("--cover", choices=["y", "n"], help="embed cover art (skips the prompt)")
     ap.add_argument("--threads", type=int, help=f"episodes downloaded at once (1-{MAX_WORKERS}) for this run")
     ap.add_argument("--select", help='download this selection and exit, e.g. "886-897, club season 8"')
     ap.add_argument("--dry-run", action="store_true", help="list what would be saved; download nothing")
     ap.add_argument("--log", help="also write everything printed to this file")
-    ap.add_argument("--format", choices=["mp3", "m4a"], default=OUTPUT_FORMAT,
-                    help="mp3 (default) or m4a (keeps the original AAC audio, no quality loss)")
-    ap.add_argument("--quality", default=MP3_QUALITY, type=quality_arg, help="MP3 quality: V0 (best), V2, or a bitrate such as 320k")
+    ap.add_argument("--format", choices=list(FORMATS), help="file type (default mp3; m4a keeps the original audio)")
+    ap.add_argument("--quality", type=quality_arg, help="V0 (best MP3) to V9, a bitrate such as 128k, or original (m4a/m4b)")
     ap.add_argument("--overwrite", action="store_true", help="replace files that already exist")
     ap.add_argument("--curl-file", help="text file holding a cURL copied from the Club (for unattended runs)")
     args = ap.parse_args(argv)
 
     if args.log:
         open_log(args.log)
-    CONFIG["format"], CONFIG["quality"] = args.format, args.quality
     OPTIONS.update(overwrite=args.overwrite, dry_run=args.dry_run, interactive=not args.select)
 
     settings = load_settings(args.settings)
     catalog = load_catalog(args.catalog)
 
+    def apply_saved():                       # command line first, then what was chosen last time
+        fmt = args.format or str(settings.get("format", OUTPUT_FORMAT))
+        fmt = fmt if fmt in FORMATS else OUTPUT_FORMAT
+        quality = args.quality or str(settings.get("quality", MP3_QUALITY))
+        CONFIG.update(format=fmt, quality=quality, flat=args.flat or bool(settings.get("flat")))
+
+    apply_saved()
+    if not args.select:
+        info(f"AIO Downloader {VERSION}")
     remembered = settings.get("download_dir")
     if args.dir:
         raw_dir = args.dir
-    elif remembered and args.select:
-        raw_dir = remembered
     elif remembered:
-        raw_dir = ask(f"Download dir [{remembered}], or enter new: ") or remembered
+        raw_dir = remembered
     else:
-        raw_dir = ask("Download dir (e.g. ~/Downloads): ")
+        default = str(Path.home() / "Downloads" / "AIO")
+        raw_dir = ask(f"Download folder (Enter for {default}): ") or default
     base_dir, note = resolve_download_dir(raw_dir)
     os.makedirs(base_dir, exist_ok=True)
-    info(f"Saving to: {base_dir}")
+    info(f"Saving to: {base_dir}" + ("" if args.select else "   (type: folder  to change it)"))
     if note:
         warn(note)
     sweep_stale_parts(base_dir)
@@ -2650,11 +2826,16 @@ def main(argv=None):
         want_cover = not args.dry_run
         if args.select:
             info("Embedding cover art (use --cover n to skip).")
+    elif "cover" in settings:
+        want_cover = bool(settings["cover"])
     else:
-        want_cover = ask("Embed cover art? (y/n): ", valid={"y", "n"}) == "y"
+        want_cover = ask("Add cover art to the files? (y/n): ", valid={"y", "n"}) == "y"
+        settings["cover"] = want_cover
+        save_settings(args.settings, settings)
     cache_dir = app_dir() / "cover_cache"
     if not args.select:
-        print("You can hit 'q' at any prompt to quit. Ctrl+C cancels current download in progress.")
+        print(f"Saving {CONFIG['format'].upper()} ({effective_quality()}), cover art {'on' if want_cover else 'off'}. "
+              "Type h to see how to change these. Ctrl+C cancels a download.")
 
     session_box = [None]
     can_auto = bool(catalog and any(r.get("id") for r in catalog["records"]))
@@ -2666,10 +2847,7 @@ def main(argv=None):
         except OSError as e:
             bad(f"Could not read {args.curl_file}: {e}")
     elif can_auto:
-        session_box[0] = prompt_session("\nPaste a session once to look episodes up automatically.")
-        if session_box[0]:
-            info(f"(Type h for help. Other commands: s = new session, t N = set thread count "
-                 f"(currently {workers}), d 500 = diagnose an episode.)")
+        session_box[0] = prompt_session("\nFirst, connect to your Club account.")
     elif catalog:
         warn("This catalog has no episode IDs; rebuild it with the latest build_catalog.py for automatic lookup.")
 
@@ -2692,14 +2870,12 @@ def main(argv=None):
 
     while True:
         if session_box[0]:
-            text = input("\nWhat to download? (episode, range, album/season, or part of a title; h for help, "
-                         "'p' to paste a cURL, 'q' to quit): ").strip()
+            text = input("\nDownload what? (h = help, q = quit): ").strip()
         elif can_auto:
-            text = input("\nNo session yet. 's' to paste one, 'p' to paste a cURL for one episode, "
-                         "or 'q' to quit: ").strip()
+            text = input("\nNot connected. s = paste a cURL, p = one episode from its cURL, q = quit: ").strip()
         else:
             text = "p"
-        CONFIG.update(format=args.format, quality=args.quality)             # options reset for every line
+        apply_saved()                                                       # options reset for every line
         OPTIONS.update(overwrite=args.overwrite, dry_run=args.dry_run)
         it_cover, it_workers = want_cover, workers
         if text and "--" in text:
@@ -2724,11 +2900,35 @@ def main(argv=None):
             if flags:
                 info("(this line only: " + ", ".join(f"{k} {v}".strip() if v else k for k, v in flags.items()) + ")")
         low = text.lower()
-        if low == "q":
-            print(Fore.GREEN + "\nOriginal code by NotKevin. V6 created by davk-418 :tomsmirk:")
+        setting = re.match(r"^(folder|cover|format|quality|folders)(?:\s+(.+))?$", text, re.I)
+        if low in ("q", "quit", "exit"):
+            print(Fore.GREEN + f"\nOriginal code by NotKevin. {VERSION} by davk-418.")
             break
-        if low in ("h", "help", "?"):
+        if low == "h more":
+            print(HELP_MORE)
+        elif low in ("h", "?") or re.match(r"^help\b", low):
             print(HELP_TEXT)
+        elif setting and setting.group(1).lower() == "folder":
+            typed = setting.group(2) or input("New download folder (Enter to keep the current one): ")
+            typed = typed.strip().strip('"\'').strip()
+            if typed:
+                try:
+                    new_dir, note = resolve_download_dir(typed)
+                    os.makedirs(new_dir, exist_ok=True)
+                    base_dir = settings["download_dir"] = new_dir
+                    save_settings(args.settings, settings)
+                    if note:
+                        warn(note)
+                except OSError as e:
+                    bad(f"Cannot use that folder: {e}")
+            info(f"Saving to: {base_dir}")
+        elif setting and (change_setting(setting.group(1).lower(), (setting.group(2) or "").strip().lower(), settings)):
+            save_settings(args.settings, settings)
+            want_cover = bool(settings.get("cover", want_cover))
+            args.cover = args.format = args.quality = None            # the new choice replaces the start-up option
+            apply_saved()
+            info(f"Now saving {CONFIG['format'].upper()} ({effective_quality()}), cover art "
+                 f"{'on' if want_cover else 'off'}, {'one folder for everything' if CONFIG['flat'] else 'a folder per album or season'}.")
         elif low == "check" and catalog:
             notes = catalog_report(catalog)
             print("\n".join("  - " + n for n in notes) if notes else "The catalog looks clean.")
@@ -2775,11 +2975,14 @@ def main(argv=None):
             add_club_results(sel, text, catalog, session_box[0])
             report_selection(sel)
             selection = resolve_parts(sel, menu_choose)
+            if not OPTIONS["dry_run"]:          # a single match made from title words is checked first
+                selection = [r for r in selection if r["audio_path"] not in sel.confirm
+                             or ask(f"Download {rec_line(r)}? (y/n): ", valid={"y", "n"}) == "y"]
             if selection:
                 run_selection(selection, session_box, base_dir, it_cover, cache_dir, catalog, it_workers)
         if not session_box[0] and not can_auto:
             if input("Press Enter for another or 'q'+Enter to quit: ").strip().lower() == "q":
-                print(Fore.GREEN + "\nMade by NotKevin :tomsmirk:")
+                print(Fore.GREEN + "\nMade by NotKevin.")
                 break
     return 0
 
