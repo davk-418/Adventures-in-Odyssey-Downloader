@@ -2,6 +2,10 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## Downloader V8.2, GUI V8.4
+
+- Three subfolder choices: one per album/season/series, one "Adventures in Odyssey" folder for everything, or none.
+
 ## GUI V8.3
 
 - Details start minimized every time the app opens. Click Show details to see them.

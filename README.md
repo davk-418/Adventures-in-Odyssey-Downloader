@@ -31,7 +31,7 @@ data\                          made on first run: your settings, saved sign-in a
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V8.3.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
+4. Download `AIO-Downloader-V8.4.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
 **Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
@@ -90,6 +90,12 @@ These work in both versions. Separate several with commas.
 
 Albums, seasons and ranges skip bonus items unless you ask for them.
 
+## Playlist files (.aiopl)
+
+An `.aiopl` file is a saved Club playlist: a small text file holding the playlist's name and its list of episodes. It contains no audio and no sign-in details, so you can share it. Open one with **Playlist file** in the window, or drag it into the console, and the episodes download into one folder in playlist order.
+
+The format comes from [CATEIN](https://github.com/CATEIN). You can make or edit playlists with the [AiO Playlist Creator](https://github.com/CATEIN/aio-playlist-creator) ([open it in your browser](https://catein.github.io/aio-playlist-creator/)), and export your own Club playlists with the [playlist import/export extension](https://github.com/CATEIN/aio-playlist-import-exporter).
+
 ## Where files go
 
 Albums and Club seasons get their own folder. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Playlists keep their order.
@@ -116,7 +122,17 @@ Every file gets these (ID3 tags on MP3s):
 | `m4b` | same as m4a | audiobook players remember your place |
 | `opus` | 128k down to 32k | smallest files |
 
-In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, `folders off` saves everything in one folder.
+In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, 
+
+### Subfolders
+
+Choose this under **Advanced settings** in the window, or with `folders` in the console:
+
+| Choice | Console | Files are saved in |
+|---|---|---|
+| One per album, season or series (default) | `folders each` | `Downloads\Album 57 - A Call to Something More\` |
+| All in one subfolder | `folders one` | `Downloads\Adventures in Odyssey\` |
+| No subfolder | `folders none` | `Downloads\` |
 
 A file that is already saved is skipped, even if you pick another quality. Use **Replace existing** (or `--overwrite`) to save it again.
 
@@ -159,4 +175,4 @@ You can also paste the link of an episode that isn't in the list yet. The link c
 
 ## Older versions and credits
 
-Earlier versions are in [`archive`](archive). Original code by NotKevin; later versions by davk-418. Playlist files use the format of [CATEIN's playlist creator](https://github.com/CATEIN/aio-playlist-creator).
+Earlier versions are in [`archive`](archive). Original code by NotKevin; later versions by davk-418. The `.aiopl` playlist format is from [CATEIN's playlist creator](https://github.com/CATEIN/aio-playlist-creator).
