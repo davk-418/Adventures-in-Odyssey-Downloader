@@ -6,8 +6,18 @@ You need your own Club membership. This is an unofficial personal project, not m
 
 There are two ways to use it:
 
-- **GUI** (`AIO_Downloader_GUI.py`): sign in, search, tick, download. Start here.
-- **Console** (`AIO_Downloader_V7.py`): type what you want in Command Prompt.
+- **Window version** (double-click `AIO Downloader.pyw`): sign in, pick, download. Start here.
+- **Console** (double-click `AIO Downloader (console).bat`): type what you want.
+
+## What's in the folder
+
+```
+AIO Downloader.pyw             the window version
+AIO Downloader (console).bat   the console version
+README.md, CHANGELOG.md
+app\                           the program and the episode list (nothing to open here)
+data\                          made on first run: your settings, saved sign-in and cover cache
+```
 
 ## Setup
 
@@ -21,39 +31,33 @@ There are two ways to use it:
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V7.2.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it. Keep the files together in one folder.
+4. Download `AIO-Downloader-V8.3.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
-## GUI
+**Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
-Double-click `AIO_Downloader_GUI.py`. A console window opens along with the app; leave it open.
+## Window version
 
-If nothing appears or it closes right away, run it from Command Prompt to see the error:
-
-```
-cd path\to\your\folder
-python AIO_Downloader_GUI.py
-```
+Double-click `AIO Downloader.pyw`.
 
 1. Click **Sign in**. The Club's own login page opens, so the app never sees your password.
 2. Pick your profile and type its PIN if it has one.
-3. Click an album or season in the list, or type what you want and click **Search**.
-4. Tick the episodes, pick a format and quality, and click **Download**.
+3. The first time, the app reads the Club's lists (series, collections, new episodes). This can take a few minutes.
+4. Open something under **Albums**, **Club Seasons**, **Series & Story Arcs** or **Collections**, or type what you want and click **Search**.
+5. Tick the episodes and click **Download**.
 
-While it downloads, you can tick more episodes and click **Add to queue**. **Show details** opens the log; drag the bar above it to resize.
+While it downloads, you can tick more episodes and click **Add to queue**. Files go to your Downloads folder until you pick another.
 
-**Preview** shows an episode's details and plays its promo clip if there is one. The gear button has the theme. Its advanced settings include saving everything in one folder.
+**Preview** shows an episode's details, including views and bookmarks, and plays its promo clip if there is one. **Previous** and **Next** (or the arrow keys) move through the list you are looking at.
 
-**Keep me signed in** saves your sign-in and profile PINs in `aio_gui_session.json`, encrypted for your Windows account. Leave it off on a shared computer. **Sign out** deletes the file. Never share or upload it.
+The gear button has the theme and **Update from the Club**. File type and quality are under **Advanced settings** (the default is MP3 V0).
+
+**Keep me signed in** saves your sign-in and profile PINs in `data\aio_gui_session.json`, encrypted for your Windows account. Leave it off on a shared computer. **Sign out** deletes the file. Never share or upload it.
 
 **Sign in not working?** Open **Trouble signing in?** and paste a cURL instead (see below).
 
 ## Console
 
-```
-python AIO_Downloader_V7.py
-```
-
-The first time, it asks for a download folder and whether to add cover art, and remembers both. It asks for a cURL each time.
+Double-click `AIO Downloader (console).bat`. If you signed in with the window version and left **Keep me signed in** on, it uses that sign-in. Otherwise it asks for a cURL. Type `h` for help.
 
 ### Copying a cURL
 
@@ -66,7 +70,7 @@ A cURL contains your sign-in. Don't share it.
 
 ## What you can type
 
-These work in both the GUI and the console. Separate several with commas.
+These work in both versions. Separate several with commas.
 
 | Type | You get |
 |---|---|
@@ -78,11 +82,30 @@ These work in both the GUI and the console. Separate several with commas.
 | `season 7 episode 3` | the third episode of a season |
 | `album 57 with bonus` | an album plus its bonus items |
 | `cars trains` | a search by title (typos are fine) |
-| `ttc`, `family portraits`, `camp on it` | a collection |
+| `ttc`, `family portraits`, `btv the collection` | a collection |
+| the name of a series or story arc | the whole series |
 | `season 7 soundtrack` | the score music of a Club season |
-| an episode link from the Club website | that episode |
+| a link from the Club website | that episode, album, series, collection or playlist |
+| a `.aiopl` file (drag it into the console, or **Playlist file** in the window) | the playlist |
 
 Albums, seasons and ranges skip bonus items unless you ask for them.
+
+## Where files go
+
+Albums and Club seasons get their own folder. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Playlists keep their order.
+
+## Tags
+
+Every file gets these (ID3 tags on MP3s):
+
+| Tag | Value |
+|---|---|
+| Title | episode title |
+| Artist, album artist | Adventures in Odyssey |
+| Album | the album, Club season, collection, series or playlist |
+| Track | position in that list, such as 6/12 (bonus items get none) |
+| Genre | Audio Drama |
+| Cover | album or collection art, or the episode's own art |
 
 ## Formats
 
@@ -92,8 +115,6 @@ Albums, seasons and ranges skip bonus items unless you ask for them.
 | `m4a` | original (default), or 192k down to 64k | original keeps the Club's audio untouched |
 | `m4b` | same as m4a | audiobook players remember your place |
 | `opus` | 128k down to 32k | smallest files |
-| `ogg` | 192k down to 64k | |
-| `flac`, `wav` | lossless | much larger, and no better than the source. WAV has no cover art |
 
 In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, `folders off` saves everything in one folder.
 
@@ -106,21 +127,26 @@ In the console, type `h` for all commands and `q` to quit. Press `q` or Ctrl+C t
 ### Running without prompts
 
 ```
-python AIO_Downloader_V7.py --select "886-897" --curl-file session.txt --dir D:\AIO --cover y
-python AIO_Downloader_V7.py --select "club season 8" --dry-run
+python app\aio_downloader.py --select "886-897" --curl-file session.txt --dir D:\AIO --cover y
+python app\aio_downloader.py --select "club season 8" --dry-run
 ```
 
-## Adding new episodes
+## New episodes
 
-Episodes newer than the catalog still download if you paste their link. To add them to the catalog:
+**Update from the Club** (gear button), or `update` in the console, reads the Club's current lists with your sign-in and adds anything new. The old list is backed up first.
+
+You can also paste the link of an episode that isn't in the list yet. The link contains the episode's ID, so the program asks the Club about that ID using your sign-in, then downloads it. No cURL is needed for the link itself.
+
+<details>
+<summary>Backup way: from a browser HAR file</summary>
 
 1. In Firefox, open the Club website, press **F12** and open **Network**. Click the gear icon and tick **Persist Logs**, and tick **Disable Cache**.
-2. Clear the log, reload once, then open the albums, seasons and episode lists you want. Scroll each to the end. Don't reload again.
+2. Clear the log, reload once, then open the lists you want. Scroll each to the end. Don't reload again.
 3. Right-click the request list and choose **Save All As HAR**.
-4. Run `python build_catalog.py export.har` with your file's name. In the GUI you can instead turn on **Advanced settings** and use **Choose file** under Catalog.
+4. Run `python app\build_catalog.py export.har`, or use **Choose file** under **Advanced settings**.
 5. **Delete the `.har` file.** It contains your login.
 
-A backup of the old catalog is made automatically.
+</details>
 
 ## Problems
 
@@ -133,4 +159,4 @@ A backup of the old catalog is made automatically.
 
 ## Older versions and credits
 
-Earlier versions are in [`archive`](archive). Original code by NotKevin; later versions by davk-418.
+Earlier versions are in [`archive`](archive). Original code by NotKevin; later versions by davk-418. Playlist files use the format of [CATEIN's playlist creator](https://github.com/CATEIN/aio-playlist-creator).

@@ -1,6 +1,40 @@
 # Changelog
 
-Downloader (`AIO_Downloader_V7.py`) and GUI (`AIO_Downloader_GUI.py`) each carry their own version number (Vx.x).
+Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
+
+## GUI V8.3
+
+- Details start minimized every time the app opens. Click Show details to see them.
+
+## GUI V8.2
+
+- Albums use their real box art on the home screen (all but 81-83).
+- Collection pictures are all the same size.
+
+## Downloader V8.1, GUI V8.1
+
+- Album pictures on the home screen have no number badge and are no longer cropped.
+- Button to show the newest or oldest albums first.
+- "#50 ½: The Truth Chronicles" no longer shows up as a second copy.
+
+## Downloader V8.0, GUI V8.0
+
+**Both**
+- Series and story arcs, and an update button that reads the Club's lists directly (no HAR needed).
+- Paste album, series, collection and playlist links. Open `.aiopl` playlist files.
+- Collections, series and playlists save into one folder of their own.
+- "btv the collection" finds B-TV: The Collection.
+- Videos are no longer part of collections. FLAC, WAV and Ogg removed.
+- New folder layout: `app` for the program, `data` for your files.
+
+**GUI**
+- New home screen with tabs and cover art; list pages with cover, Copy link and Back.
+- Previous and Next in previews. Views and bookmarks.
+- File type and quality moved to Advanced settings. Log shown by default. Clearer episode numbers.
+- Starts with your Downloads folder.
+
+**Console**
+- Uses the window version's saved sign-in. Easier to find help. New `update` command.
 
 ## Downloader V7.2, GUI V7.2
 
