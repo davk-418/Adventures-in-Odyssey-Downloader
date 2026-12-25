@@ -1,0 +1,17 @@
+# Personal files
+data/
+aio_client.json
+aio_gui_session.json
+aio_settings.json
+cover_cache/
+
+# Browser exports and pasted sessions contain your login
+*.har
+*curl*.txt
+session.txt
+
+# Logs, backups, caches
+*log.txt
+*.bak.json
+*.tmp
+__pycache__/
