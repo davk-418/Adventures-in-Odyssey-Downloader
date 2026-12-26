@@ -2,6 +2,11 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## Downloader V8.4, GUI V8.7
+
+- New `app/top_episodes.py`: lists the 10 most viewed and 10 most bookmarked episodes.
+- Before signing in, Settings only shows the theme.
+
 ## Downloader V8.4, GUI V8.6
 
 - The window uses more of a wide screen.

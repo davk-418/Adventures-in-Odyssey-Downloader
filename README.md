@@ -31,7 +31,7 @@ data\                          made on first run: your settings, saved sign-in a
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V8.6.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
+4. Download `AIO-Downloader-V8.7.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
 **Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
@@ -112,6 +112,10 @@ Every file gets these (ID3 tags on MP3s):
 | Track | position in that list, such as 6/12 (bonus items get none) |
 | Genre | Audio Drama |
 | Cover | album or collection art, or the episode's own art |
+
+## Most viewed and most bookmarked
+
+`python app\top_episodes.py` asks the Club about every numbered episode and writes `Most viewed.txt` and `Most bookmarked.txt` (10 each). It takes about 40 minutes, can be stopped with Ctrl+C and continued later, and uses the sign-in saved by the window version. Add `--all` to include bonus items and extras.
 
 ## Formats
 
