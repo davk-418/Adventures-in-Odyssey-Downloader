@@ -2,9 +2,21 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## Downloader V9.0, GUI V9.0
+
+- Version 9: Windows, Linux and Mac releases built from the same code.
+
+## Downloader V8.6, GUI V8.9
+
+- Mac version (not yet tested on a real Mac): `mac/setup.sh` makes an **AIO Downloader** app, plus window and console launchers.
+
+## Downloader V8.5, GUI V8.8
+
+- Linux version: `linux/setup.sh`, launchers for the window and console, and an apps menu entry.
+- On Linux the saved sign-in is protected with the system keyring.
+
 ## Downloader V8.4, GUI V8.7
 
-- New `app/top_episodes.py`: lists the 10 most viewed and 10 most bookmarked episodes.
 - Before signing in, Settings only shows the theme.
 
 ## Downloader V8.4, GUI V8.6
