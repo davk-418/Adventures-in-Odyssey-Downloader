@@ -2,6 +2,26 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## Downloader V8.4, GUI V8.6
+
+- The window uses more of a wide screen.
+- "Include bonus items" sits under the list's title.
+- Episodes show "Downloading" while they download.
+- Air dates read like "January 1, 2000".
+
+## Downloader V8.3, GUI V8.5
+
+Fixes from a code review and a window review.
+
+- **Update from the Club** no longer says it worked when the Club sent nothing usable or cut it off partway. The window now says whether it worked.
+- Links to albums that are not in the list yet keep their album folder and tags.
+- `--select` never stops to ask a question.
+- Playlists and collections keep their numbering when an episode can't be looked up.
+- Episodes without audio no longer shift the other track numbers in an album.
+- Story series with "Season" in the name are not filed as Club seasons.
+- Network errors are written in plain words, and "Day 1" sorts before "Day 10".
+- Window: one heading per album in search results, a correct count after Stop, **Download** stays on screen in small windows, better keyboard use (dialogs, tabs, Enter in the PIN box), and the queue button counts only what isn't queued yet.
+
 ## Downloader V8.2, GUI V8.4
 
 - Three subfolder choices: one per album/season/series, one "Adventures in Odyssey" folder for everything, or none.

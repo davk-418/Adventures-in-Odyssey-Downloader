@@ -31,7 +31,7 @@ data\                          made on first run: your settings, saved sign-in a
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V8.4.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
+4. Download `AIO-Downloader-V8.6.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
 **Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
@@ -122,7 +122,7 @@ Every file gets these (ID3 tags on MP3s):
 | `m4b` | same as m4a | audiobook players remember your place |
 | `opus` | 128k down to 32k | smallest files |
 
-In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, 
+In the console, `format m4a` and `quality 128k` are remembered. `folder` changes the download folder, and `cover n` turns cover art off.
 
 ### Subfolders
 
@@ -134,7 +134,7 @@ Choose this under **Advanced settings** in the window, or with `folders` in the 
 | All in one subfolder | `folders one` | `Downloads\Adventures in Odyssey\` |
 | No subfolder | `folders none` | `Downloads\` |
 
-A file that is already saved is skipped, even if you pick another quality. Use **Replace existing** (or `--overwrite`) to save it again.
+A file that is already saved is skipped, even if you pick another quality (the console asks first when you pick a single episode). Use **Replace existing** (or `--overwrite`) to save it again.
 
 Add options at the end to change one search: `--dry-run` (list only), `--overwrite`, `--format m4a`, `--quality V2`, `--cover n`, `--threads 4`.
 
@@ -149,7 +149,7 @@ python app\aio_downloader.py --select "club season 8" --dry-run
 
 ## New episodes
 
-**Update from the Club** (gear button), or `update` in the console, reads the Club's current lists with your sign-in and adds anything new. The old list is backed up first.
+**Update from the Club** (gear button), or `update` in the console, reads the Club's current lists with your sign-in and adds anything new. The old list is backed up first. Installing a new version of this program replaces the list, so run the update again afterwards.
 
 You can also paste the link of an episode that isn't in the list yet. The link contains the episode's ID, so the program asks the Club about that ID using your sign-in, then downloads it. No cURL is needed for the link itself.
 
