@@ -75,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.1"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.2"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -651,6 +651,37 @@ def list_for(catalog, col):
     return next((lists[(k, title)] for k in kinds if (k, title) in lists), None)
 
 
+def use_album_covers(episodes, path):
+    """Episodes listed in album_covers.txt get their album's cover instead of their own picture."""
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            lines = [l for l in f if not l.lstrip().startswith(";")]
+    except OSError:
+        return
+    wanted = set()
+    for part in ",".join(lines).split(","):
+        m = re.match(r"\s*#?\s*0*(\d+)([a-z]?)\b", part, re.I)
+        if m:
+            wanted.add((int(m.group(1)), m.group(2).lower()))
+    albums = {}
+    for e in episodes:
+        col = e.get("collection") or {}
+        if col.get("kind") == "album":
+            albums.setdefault(col.get("number"), []).append(e)
+    for number, recs in albums.items():
+        if number is None:
+            continue
+        box = re.compile(rf"/{number:02d}(-|front)", re.I)
+        art = [r["cover_medium"] for r in recs if r.get("cover_medium") and box.search(r["cover_medium"])]
+        if not art:                              # else the picture most of the album's episodes share
+            shared = [r["cover_medium"] for r in recs if r.get("cover_medium") and not r.get("suffix")]
+            top = max(shared, key=shared.count, default="")
+            art = [top] if shared.count(top) >= 3 else []
+        for r in recs:
+            if art and (r.get("number"), str(r.get("suffix") or "").lower()) in wanted:
+                r["cover"] = r["cover_medium"] = r["cover_small"] = art[0]
+
+
 def load_catalog(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -667,6 +698,7 @@ def load_catalog(path):
         title = clean_text(e.get("title"))
         fixed += title != e.get("title")
         e["title"], e["suffix"] = title, e.get("suffix") or ""
+    use_album_covers(episodes, os.path.join(os.path.dirname(os.path.abspath(path)), "album_covers.txt"))
     split_club_seasons(episodes)
     lists = data.get("lists") or []
     episodes = add_lists(episodes, lists)
