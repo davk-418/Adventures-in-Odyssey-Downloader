@@ -2,6 +2,8 @@
 
 Download episodes from the Adventures in Odyssey Club as tagged audio files (MP3 by default) with cover art, sorted into album and season folders. Windows 10 and 11, Linux and Mac.
 
+**Want to listen to your downloads?** Try [AIO Player](https://github.com/davk-418/Adventures-in-Odyssey-Player), a companion player for the files this program saves.
+
 You need your own Club membership. This is an unofficial personal project, not made or endorsed by Focus on the Family. Check the Club's terms before using it.
 
 There are two ways to use it:
