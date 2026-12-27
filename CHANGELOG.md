@@ -2,6 +2,16 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## Downloader V9.1, GUI V9.1
+
+Fixes from separate Linux and Mac code reviews.
+
+- Mac: sign-in works with Python from python.org (web certificates).
+- Mac and Linux: long pasted cURL lines are no longer cut off, and dragged `.aiopl` files with spaces work.
+- Mac and Linux: errors at startup are kept in `data/start.log`, and running setup again repairs a broken install.
+- Linux: setup explains what to do without `sudo`; the localised Downloads folder is used.
+- The window says so when your sign-in could not be saved.
+
 ## Downloader V9.0, GUI V9.0
 
 - Version 9: Windows, Linux and Mac releases built from the same code.

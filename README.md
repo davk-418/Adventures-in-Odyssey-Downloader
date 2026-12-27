@@ -31,7 +31,7 @@ data\                          made on first run: your settings, saved sign-in a
    ```
 
    `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V9.0.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
+4. Download `AIO-Downloader-V9.1.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
 **Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
@@ -39,7 +39,7 @@ data\                          made on first run: your settings, saved sign-in a
 
 Needs a 64-bit PC and a fairly recent distribution (for example Ubuntu 24.04). It has been tested on Ubuntu 24.04 with a stand-in for the Club, not yet on a real desktop.
 
-1. Download `AIO-Downloader-V9.0-linux.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it somewhere you'll keep it.
+1. Download `AIO-Downloader-V9.1-linux.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it somewhere you'll keep it.
 2. Open a terminal in the `AIO Downloader` folder (in most file managers: right-click > **Open in Terminal**).
 3. Run `bash linux/setup.sh`. If system packages are missing, it shows the command and asks before running it. The Python packages go into a `.venv` folder here.
 4. Open **AIO Downloader** from your apps menu, or run `bash linux/start.sh`.
@@ -49,6 +49,8 @@ For the console version, run `bash linux/console.sh`.
 Everything below works the same, with these differences:
 
 - Where it says to double-click `AIO Downloader.pyw`, open **AIO Downloader** from the apps menu.
+- In commands, replace `python app\aio_downloader.py` with `bash linux/console.sh`.
+- Paste into a terminal with **Ctrl+Shift+V**.
 - In the console, type `q` and press Enter to cancel.
 - When copying a cURL, choose **Copy as cURL** (not the cmd one).
 - Your saved sign-in is protected with a key in your system keyring (GNOME Keyring or KWallet). Without a keyring, you sign in each time.
@@ -56,9 +58,9 @@ Everything below works the same, with these differences:
 
 ## Setup on a Mac
 
-**Not yet tested on a real Mac.** Needs macOS with Python 3.10 or newer and FFmpeg. The setup installs both with [Homebrew](https://brew.sh), so install that first if you don't have it.
+**Not yet tested on a real Mac.** Needs macOS with Python 3.10 or newer and FFmpeg. The setup installs both with [Homebrew](https://brew.sh), so install that first if you don't have it (it needs an administrator account). Use an Apple Silicon Mac on macOS 15 or newer if you can: on an Intel or older Mac, Homebrew may spend an hour or more building FFmpeg.
 
-1. Download `AIO-Downloader-V9.0-mac.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest), open it, and move the `AIO Downloader` folder somewhere you'll keep it, such as your home folder.
+1. Download `AIO-Downloader-V9.1-mac.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest), open it, and move the `AIO Downloader` folder somewhere you'll keep it, such as your home folder.
 2. Open **Terminal**. Type `bash ` (with a space), drag `mac/setup.sh` from the folder into the Terminal window, and press Return. It asks before installing anything with Homebrew.
 3. Open **AIO Downloader** from the Applications folder in your home folder, or search for it with Spotlight.
 
@@ -67,6 +69,7 @@ For the console version, type `bash ` and drag in `mac/console.sh`.
 Everything below works the same, with these differences:
 
 - Where it says to double-click `AIO Downloader.pyw`, open the **AIO Downloader** app.
+- In commands, replace `python app\aio_downloader.py` with `bash mac/console.sh`.
 - In the console, type `q` and press Return to cancel.
 - When copying a cURL, choose **Copy as cURL** (not the cmd one).
 - Your saved sign-in is protected with a key in your Keychain. If macOS asks whether Python may use it, choose **Always Allow**.
@@ -206,13 +209,19 @@ You can also paste the link of an episode that isn't in the list yet. The link c
 
 | Message or symptom | Try |
 |---|---|
-| `ffmpeg` not found | Reopen Command Prompt after installing FFmpeg |
+| `ffmpeg` not found | Windows: reopen Command Prompt after installing FFmpeg. Linux or Mac: run the setup again |
 | The Club no longer accepts this sign-in | Sign in again, or paste a fresh cURL |
-| Sign-in needs one more package | `pip install adventuresinodyssey --no-deps` |
+| Sign-in needs one more package | Windows: `pip install adventuresinodyssey --no-deps`. Linux or Mac: run the setup again |
 | Asked to slow down | Wait a while before downloading more |
-| Linux: the window doesn't open | Run `bash linux/start.sh` in a terminal to see the error |
+| Linux: the window doesn't open | Run `bash linux/start.sh` in a terminal, or look in `data/start.log` |
 | Linux: a package is missing | Run `bash linux/setup.sh` again |
-| Mac: the app doesn't open | Run `mac/start.sh` with `bash` in Terminal to see the error, or run the setup again |
+| Mac: the app doesn't open | Look in `data/start.log`, or run the setup again |
+
+## Reporting a problem
+
+The Mac and Linux versions are new and haven't been tried on a real Mac or Linux desktop, so reports are welcome. [Open an issue](https://github.com/davk-418/adventures-in-odyssey-downloader/issues) with your system and its version (for example "macOS 15, M1" or "Linux Mint 22"), what you did, and the error text or `data/start.log`.
+
+**Issues are public. Never attach or paste a cURL, a `.har` file, `aio_client.json` or `aio_gui_session.json`**, because they can hold your sign-in. Check screenshots and logs for your name or email before posting.
 
 ## Older versions and credits
 

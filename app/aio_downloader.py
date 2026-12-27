@@ -32,6 +32,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -74,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.0"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.1"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -333,6 +334,39 @@ def resolve_download_dir(raw):
 
 
 # ——— Input helpers ——————————————————————————————————————————————————————
+if os.name != "nt":
+    try:
+        import readline  # noqa: F401  (without it the terminal cuts a long pasted cURL line short)
+    except ImportError:
+        pass
+
+
+def downloads_dir():
+    """The Downloads folder; Linux desktops in other languages name it differently."""
+    if sys.platform.startswith("linux") and shutil.which("xdg-user-dir"):
+        try:
+            found = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True,
+                                   timeout=5).stdout.strip()
+            if os.path.isdir(found) and Path(found) != Path.home():
+                return found
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return str(Path.home() / "Downloads")
+
+
+def dropped_path(text):
+    """A file dragged into a Mac or Linux terminal arrives with backslashes before spaces."""
+    path = expand_path(text)
+    if os.name != "nt" and not os.path.exists(path):
+        try:
+            parts = shlex.split(text)
+        except ValueError:
+            return path
+        if len(parts) == 1:
+            return expand_path(parts[0])
+    return path
+
+
 def expand_path(path):
     path = path.strip().strip('"').strip("'")
     return os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
@@ -2325,7 +2359,7 @@ def parse_selection(text, catalog, force_menu=False, session=None):
     sel = Selection()
     dropped = text.strip().strip('"\'')
     if dropped.lower().endswith(".aiopl"):
-        recs = playlist_file(expand_path(dropped), catalog, session, sel)
+        recs = playlist_file(dropped_path(dropped), catalog, session, sel)
         if recs:
             sel.parts.append(("recs", recs))
         return sel
@@ -3117,7 +3151,7 @@ def main(argv=None):
     elif remembered:
         raw_dir = remembered
     else:
-        default = str(Path.home() / "Downloads")
+        default = downloads_dir()
         raw_dir = default if args.select else ask(f"Download folder (Enter for {default}): ") or default
     base_dir, note = resolve_download_dir(raw_dir)
     os.makedirs(base_dir, exist_ok=True)

@@ -30,6 +30,7 @@ import re
 import secrets
 import sys
 import threading
+import traceback
 import time
 import base64
 import datetime
@@ -79,8 +80,9 @@ def load_client(path=None):
 
 
 CLIENT_ID, CLIENT_SECRET = load_client()
-NO_CLIENT = ("Sign-in needs one more package. In Command Prompt run:  "
-             "pip install adventuresinodyssey --no-deps  then reopen this program.")
+NO_CLIENT = ("Sign-in needs one more package. " +
+             ("In Command Prompt run:  pip install adventuresinodyssey --no-deps  then reopen this program."
+              if os.name == "nt" else f"Run the setup again:  {aio.SETUP_COMMAND}"))
 EXPERIENCE = "Adventures In Odyssey"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/130.0.0.0 Safari/537.36")
@@ -237,7 +239,7 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.0"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.1"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
@@ -331,7 +333,7 @@ class Backend:
         self._saved_path = self._data / "aio_gui_session.json"
         self._settings = aio.load_settings(self._settings_path)
         if load and "download_dir" not in self._settings:             # very first start
-            self._save_setting(download_dir=str(Path.home() / "Downloads"))
+            self._save_setting(download_dir=aio.downloads_dir())
         self._sink = sink or LogSink()
         self._catalog = aio.load_catalog(str(self._base / "catalog.json")) if load else None
         self._win = None
@@ -391,7 +393,7 @@ class Backend:
         """The chosen folder (Downloads until the person picks; an emptied box stays empty)."""
         if "download_dir" in self._settings:
             return self._settings.get("download_dir") or ""
-        return str(Path.home() / "Downloads")
+        return aio.downloads_dir()
 
     def log(self, since=0):
         n, lines = self._sink.since(int(since))
@@ -501,9 +503,10 @@ class Backend:
             self._pins[viewer_id] = pin
         self._access, self._viewer, self._pin, self._name = self._pending, viewer_id, pin or "", name
         self._pending, self._session = None, session
-        if self._settings.get("gui_stay", True) and self._refresh:
-            self._save_saved()
-        return {"ok": True, "name": name}
+        warning = ""
+        if self._settings.get("gui_stay", True) and self._refresh and not self._save_saved():
+            warning = "Signed in, but it could not be saved, so you will sign in again next time."
+        return {"ok": True, "name": name, "warning": warning}
 
     def resume(self):
         """Use the saved sign-in from last time."""
@@ -577,9 +580,11 @@ class Backend:
                 os.chmod(self._saved_path, 0o600)
             except OSError:
                 pass
+            return True
         except Exception:
             aio.log_exception()
             aio.warn("The sign-in could not be saved safely, so it was not saved.")
+            return False
 
     # ---- find episodes
     def find(self, text, bonus=False):
@@ -1222,7 +1227,7 @@ $("pcancel").onclick=async()=>{await api.cancel_switch();signedIn()};
 if(navigator.platform.startsWith("Mac"))for(const o of $("enter").options)o.textContent=o.textContent.replace("Ctrl+","Cmd+").replace("Enter for","Return for");
 $("pin").onkeydown=e=>{if(e.key==="Enter")$("pgo").click()};
 $("pgo").onclick=async()=>{const p=profiles[$("plist").value],r=await api.choose_profile(p.viewer_id,p.name,$("pin").value);
- if(!r.ok){msg("m1",r.error,"bad");if(r.forgot){p.remembered=false;pinShow()}return}signedIn()};
+ if(!r.ok){msg("m1",r.error,"bad");if(r.forgot){p.remembered=false;pinShow()}return}await signedIn();if(r.warning)say(r.warning,"warn")};
 $("resume").onclick=async()=>{msg("m1","Signing in…");const r=await api.resume();if(!r.ok){msg("m1",r.error,"bad");return}signedIn()};
 $("usecurl").onclick=async()=>{const r=await api.use_curl($("curl").value);if(!r.ok){msg("m1",r.error,"bad");return}$("curl").value="";signedIn()};
 $("signout").onclick=async()=>{await api.sign_out();$("q").value="";msg("m2","");empty();signedIn()};
@@ -1309,10 +1314,21 @@ def main():
         print("This needs pywebview:   pip install pywebview")
         return 1
     sys.stdout = sys.stderr = backend_sink = LogSink()
-    backend = Backend(sink=backend_sink)
-    win = webview.create_window("AIO Downloader", html=PAGE, js_api=backend, width=1000, height=800, min_size=(440, 500), zoomable=True)
-    backend._win = win
-    webview.start()
+    try:
+        backend = Backend(sink=backend_sink)
+        win = webview.create_window("AIO Downloader", html=PAGE, js_api=backend, width=1000, height=800, min_size=(440, 500), zoomable=True)
+        backend._win = win
+
+        def closing():                  # on a Mac, Quit can end the program without returning here
+            aio.EXTERNAL_CANCEL.set()
+            aio.terminate_active()
+
+        win.events.closing += closing
+        webview.start()
+    except Exception:
+        if sys.__stderr__:              # the in-window log is no help if the window never opened
+            traceback.print_exc(file=sys.__stderr__)
+        return 1
     aio.EXTERNAL_CANCEL.set()
     aio.terminate_active()
     return 0

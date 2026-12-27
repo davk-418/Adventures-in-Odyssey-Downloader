@@ -4,12 +4,15 @@
 set -e
 cd "$(dirname "$0")/.."
 ROOT="$(pwd -P)"
+case "$ROOT" in *'$'*) echo "Please move this folder somewhere without a \$ in its name, then run setup again."; exit 1 ;; esac
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
 find_python() {
     PY=""
     for name in python3.13 python3.12 python3.11 python3.10 python3.14 python3; do
         found="$(command -v "$name" 2>/dev/null)" || continue
+        # Apple's placeholder opens an "install developer tools" pop-up when those are missing
+        [ "$found" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1 && continue
         # Apple's own python3 is too old, so ask each one
         if "$found" -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
             PY="$found"
@@ -30,6 +33,9 @@ if [ -n "$need" ]; then
         exit 1
     fi
     echo "These are needed:  brew install $need"
+    if [ "$(uname -m)" = "x86_64" ]; then
+        echo "Note: on an Intel Mac, Homebrew may have to build these itself, which can take an hour or more."
+    fi
     read -r -p "Run that now? (y/n) " answer
     case "$answer" in [Yy]*) brew install $need ;; *) echo "Nothing was installed."; exit 1 ;; esac
     find_python
@@ -37,9 +43,9 @@ if [ -n "$need" ]; then
 fi
 
 echo "Installing the Python packages (this can take a few minutes)..."
-"$PY" -m venv .venv
+"$PY" -m venv --clear .venv
 .venv/bin/python -m pip install --quiet --upgrade pip
-.venv/bin/python -m pip install --quiet colorama tqdm keyring pywebview
+.venv/bin/python -m pip install --quiet colorama tqdm keyring pywebview certifi
 .venv/bin/python -m pip install --quiet --upgrade adventuresinodyssey --no-deps
 
 # An app made here, on this Mac, opens with a double-click and no security warning.
