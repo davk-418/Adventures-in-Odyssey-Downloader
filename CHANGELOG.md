@@ -2,6 +2,10 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.3
+
+- Downloads now carry the year, composer and, in the comment field, the episode's Club link.
+
 ## V9.2
 
 - Episodes listed in `app/album_covers.txt` are saved with their album's cover instead of their own picture.

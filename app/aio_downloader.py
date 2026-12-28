@@ -75,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.2"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.3"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -844,6 +844,17 @@ def is_bonus_rec(rec):
         or (rec.get("title") or "").upper().startswith("BONUS")
 
 
+def note_details(rec, data):
+    """Keep the air date and composer from the Club's answer, for the file's tags."""
+    year = re.match(r"(19|20)\d\d", str(data.get("air_date") or ""))
+    if year:
+        rec["year"] = year.group()
+    names = [clean_text(a["name"]) for a in data.get("authors") or []
+             if isinstance(a, dict) and a.get("name") and "compos" in str(a.get("role") or "").lower()]
+    if names:
+        rec["composer"] = ", ".join(dict.fromkeys(names))
+
+
 def tags_from_record(rec):
     col = rec.get("collection") or {}
     if "main_track" in col:          # track among the main episodes; bonus items get no track number
@@ -853,7 +864,25 @@ def tags_from_record(rec):
     else:
         track = ""
     return {"title": clean_text(rec["title"]), "album": album_tag(col), "track": track, "artist": ARTIST,
-            "album_artist": ARTIST, "genre": GENRE}
+            "album_artist": ARTIST, "genre": GENRE, "date": rec.get("year") or "",
+            "composer": rec.get("composer") or "",
+            "comment": f"{APP_ORIGIN}/content/{rec['id']}" if rec.get("id") else ""}
+
+
+def add_id3_comment(path, text):
+    """ffmpeg can't write a normal MP3 comment (it makes a custom field that Windows and most players
+    don't show), so add the comment frame to the ID3v2.3 tag it wrote."""
+    data = Path(path).read_bytes()
+    body = b"\x00eng\x00" + text.encode("latin-1", "replace")     # encoding, language, no short description
+    frame = b"COMM" + len(body).to_bytes(4, "big") + b"\x00\x00" + body
+    if data[:3] != b"ID3" or data[3] != 3 or data[5]:
+        return
+    size = 0
+    for byte in data[6:10]:
+        size = size << 7 | byte & 0x7F
+    total = size + len(frame)
+    packed = bytes(total >> shift & 0x7F for shift in (21, 14, 7, 0))
+    Path(path).write_bytes(data[:6] + packed + frame + data[10:])
 
 
 # ——— Fallback naming (ported from aio-rename) ——————————————————————————
@@ -1213,7 +1242,7 @@ def build_audio_cmd(src, cover, out, tags, copy_audio):
     cmd += ["-fflags", "+bitexact"]                          # no encoder tag
     if not ogg:
         for key, value in tags.items():
-            if value:
+            if value and not (key == "comment" and fmt == "mp3"):     # added afterwards, see add_id3_comment
                 cmd += ["-metadata", f"{key}={value}"]
     cmd += ["-f", "ipod" if mp4 else fmt, str(out)]
     return cmd
@@ -1420,6 +1449,7 @@ def get_signed_url(session, rec, cancel=None):
             return None, "missing"
         if status != 200 or not data:
             return None, f"error: {status}"
+        note_details(rec, data)
         url = data.get("download_url")
         if not url:
             problem = "nourl"
@@ -1428,6 +1458,10 @@ def get_signed_url(session, rec, cancel=None):
         if not ok:
             return None, f"unexpected host {host}"
         if is_signed(url):
+            if not full and not (rec.get("year") and rec.get("composer")):   # the short answer may leave these out
+                more, code = api_get_content(session, rec["id"], full=True, cancel=cancel)
+                if code == 200 and more:
+                    note_details(rec, more)
             return url, None
         problem = "unsigned"            # the Club answered without treating us as a signed-in member
     return None, problem
@@ -2854,6 +2888,8 @@ def process_item(item, base_dir, want_cover, cache_dir, catalog, rec=None,
                        f"{duration:.0f}s). Not saved.")
             return "failed"
 
+        if CONFIG["format"] == "mp3" and tags.get("comment"):
+            add_id3_comment(tmp_out, tags["comment"])
         os.replace(tmp_out, final_path)
         say("good", f"Done: {shown}" + ("" if cover_file else "  (no cover)"))
         return "ok"
