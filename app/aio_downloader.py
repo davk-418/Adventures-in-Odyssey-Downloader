@@ -75,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.3"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.4"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -863,7 +863,10 @@ def tags_from_record(rec):
         track = f"{col['track']}/{col['track_total']}"
     else:
         track = ""
-    return {"title": clean_text(rec["title"]), "album": album_tag(col), "track": track, "artist": ARTIST,
+    album = album_tag(col)
+    if col.get("kind") == "album" and col.get("number") is not None:     # in the tag an album reads "#40 Title"
+        album = f"#{col['number']:02d} {col.get('title')}"
+    return {"title": clean_text(rec["title"]), "album": album, "track": track, "artist": ARTIST,
             "album_artist": ARTIST, "genre": GENRE, "date": rec.get("year") or "",
             "composer": rec.get("composer") or "",
             "comment": f"{APP_ORIGIN}/content/{rec['id']}" if rec.get("id") else ""}
@@ -2182,6 +2185,11 @@ def record_from_live(data, content_id):
             kind, num, ctitle = "other", None, album
         col = {"kind": kind, "number": num, "title": ctitle, "track": None, "track_total": None,
                "main_track": None, "main_track_total": None}
+    if data.get("subtype") == "Audiobook" or album.lower() == "audiobook":      # "#8:" is book 8, not episode 8
+        col = {"kind": "audiobook", "number": None, "title": "Audiobooks", "track": number, "track_total": number,
+               "main_track": None, "main_track_total": None}
+        col = dict(col, main_track=number, main_track_total=number) if number else dict(col, track=None)
+        number, suffix = None, ""
     medium = data.get("thumbnail_medium") or data.get("thumbnail_large") or data.get("thumbnail_small") or ""
     path = unquote(urlparse(data.get("download_url") or "").path).lstrip("/")
     return {"number": number, "suffix": suffix, "title": title,
@@ -2360,6 +2368,19 @@ def fetch_groupings(session):
     return groups, None
 
 
+def fetch_audiobooks(session):
+    """The audiobooks (the Club lists them through its search). An empty list if it would not say."""
+    info("Reading the Club's lists: Audiobooks...")
+    data, status = api_request(session, "content/search?content_type=Audio&content_subtype=Audiobook"
+                               "&community=Adventures+In+Odyssey&orderby=Order__c+ASC&pagenum=1&pagecount=100"
+                               "&player=true")
+    found = [b for b in (data or {}).get("results") or []
+             if isinstance(b, dict) and b.get("subtype") == "Audiobook" and b.get("id") and b.get("name")]
+    if not found:
+        warn(f"The audiobooks were not checked this time ({status}). The ones already listed are kept.")
+    return found
+
+
 def update_from_club(session, path):
     """Refresh catalog.json straight from the Club. Returns True if it was updated."""
     try:
@@ -2372,7 +2393,7 @@ def update_from_club(session, path):
         bad(f"The catalog was not updated: {problem or 'the Club sent no lists'}.")
         return False
     try:
-        return build_catalog.update_from_groupings(path, groups) == 0
+        return build_catalog.update_from_groupings(path, groups, fetch_audiobooks(session)) == 0
     except (OSError, ValueError, KeyError, TypeError) as e:
         log_exception()
         bad(f"The catalog was not updated: {e}")

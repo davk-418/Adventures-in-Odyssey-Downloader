@@ -2,6 +2,13 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.4
+
+- Audiobooks: a new Audiobooks tab, one card per book. They are saved in an `Audiobooks` folder, numbered by book, with the book's cover.
+- "Update from the Club" also picks up new audiobooks.
+- The album tag of a numbered album now reads `#40 Out of Control` (folder names are unchanged).
+- A pasted audiobook link is no longer saved as if it were an episode (book 8 used to become `#0008`).
+
 ## V9.3
 
 - Downloads now carry the year, composer and, in the comment field, the episode's Club link.

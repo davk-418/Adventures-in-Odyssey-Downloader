@@ -16,6 +16,7 @@ What it reads from the HAR (JSON responses only; keep aio_downloader.py in the s
   * Album pages            -> album number, title, cover, order of the episodes (so track numbers)
   * Special collections    -> Family Portraits, Truth Chronicles, ... (albums with a non-numeric album number)
   * Club season lists      -> Club season number; each episode keeps its own cover
+  * The Audiobooks page     -> the audiobooks, numbered by book, each with its own cover
   * "Episodes 751 to 800"  -> episode numbers and files, for episodes whose album page was not captured
 Tokens, PINs and e-mail addresses in the HAR are never read into the catalog. Delete the HAR afterwards:
 it contains your login.
@@ -170,6 +171,65 @@ def build_group_records(g, kind, number, title):
     return [r for r in recs if not r.pop("no_audio", False)]
 
 
+# ——— Audiobooks ————————————————————————————————————————————————————————————
+AUDIOBOOKS = "Audiobooks"
+
+
+def find_audiobooks(data):
+    """Every audiobook item in an answer (the app's audiobook page is a search, not a list)."""
+    if isinstance(data, dict):
+        if data.get("subtype") == "Audiobook" and data.get("id") and data.get("name"):
+            yield data
+            return
+        data = list(data.values())
+    if isinstance(data, list):
+        for v in data:
+            yield from find_audiobooks(v)
+
+
+def book_number(item):
+    m = SHORT_NAME.match(clean(item.get("short_name")))
+    number = str(item.get("episode_number") or (m.group(1) if m else ""))
+    return int(number) if number.isdigit() else None
+
+
+def merge_audiobooks(existing, items):
+    """Add or refresh the audiobooks. Returns (new records, changed records).
+    They have no episode number: their place is the book number, inside "Audiobooks"."""
+    by_id = {e["id"]: e for e in existing}
+    books = OrderedDict((i["id"], i) for i in items)
+    known = [e for e in existing if (e.get("collection") or {}).get("kind") == "audiobook"]
+    places = {e["id"]: e["collection"]["track"] for e in known}
+    places.update({i: book_number(b) for i, b in books.items() if book_number(b)})
+    spare = max(places.values(), default=0)
+    for i in books:                                  # a bonus book has no number: it goes after the others
+        if i not in places:
+            spare += 1
+            places[i] = spare
+    added, changed = [], []
+    for i, b in books.items():
+        picture = encode_url(b.get("thumbnail_medium") or b.get("thumbnail_small"))
+        old = by_id.get(i)
+        if old is None:
+            old = OrderedDict(number=None, suffix="", title=clean(b.get("name")), media="audio",
+                              audio_path=f"audiobook:{i}", id=i, cover_small=picture, cover_medium=picture,
+                              bonus=False, cover=picture)
+            added.append(old)
+        elif picture and old.get("cover") != picture:
+            old.update(cover_small=picture, cover_medium=picture, cover=picture)
+            changed.append(old)
+    everyone = known + [e for e in added]
+    for e in everyone:
+        track, total = places[e["id"]], len(everyone)
+        col = OrderedDict(kind="audiobook", number=None, title=AUDIOBOOKS, track=track, track_total=total,
+                          main_track=track, main_track_total=total)
+        if e.get("collection") != col:
+            if e in known:
+                changed.append(e)
+            e["collection"] = col
+    return added, changed
+
+
 # ——— One home, any number of extra lists ————————————————————————————————
 RANK = {"club_season": 3, "album": 2, "special": 1}
 
@@ -235,7 +295,7 @@ def make_lists(groupings, old=()):
     return list(lists.values())
 
 
-def merge(existing, har_path, replace_existing=False, found=None):
+def merge(existing, har_path, replace_existing=False, found=None, books=()):
     by_id = {e["id"]: e for e in existing}
     paths = {e["audio_path"]: e for e in existing}
     report = {"added": [], "updated": [], "no_collection": [], "ignored": [], "warnings": [], "groups": 0}
@@ -302,7 +362,14 @@ def merge(existing, har_path, replace_existing=False, found=None):
             report["added"].append(rec)
             report["no_collection"].append(rec)
 
-    merged = existing + new_records
+    if har_path is not None:
+        books = [b for _url, data in json_bodies(har_path) for b in find_audiobooks(data)]
+    new_books, changed_books = merge_audiobooks(existing, books)
+    if books:
+        report["groups"] += 1
+    report["added"] += new_books
+
+    merged = existing + new_records + new_books
     used = {(e["number"], e.get("suffix") or "") for e in existing if e.get("number") is not None}
     for r in new_records:          # a rerun in a collection keeps no number, so "420" still means episode 420
         if (r.get("collection") or {}).get("kind") == "special" and (r["number"], r["suffix"]) in used:
@@ -310,6 +377,7 @@ def merge(existing, har_path, replace_existing=False, found=None):
     split_club_seasons(merged)
     report["updated"] = [e for i, e in touched.items()           # compared after seasons are joined up again
                          if i in before and (replace_existing or before[i] != (e.get("collection"), e.get("cover"), e.get("also")))]
+    report["updated"] += [e for e in changed_books if e not in report["updated"]]
     counts = {}
     for e in merged:
         if e.get("number") is not None:
@@ -330,6 +398,8 @@ def print_report(report, before, after):
         where = (f"Album {col['number']}" if col and col["kind"] == "album" else
                  f"Club Season {col['number']}" if col and col["kind"] == "club_season" else
                  col["title"] if col else "(no album page captured)")
+        if col and col["kind"] == "audiobook":
+            num = f"Book {col['track']}"
         print(f"    + {num:7s} {r['title']}  [{where}]")
     if len(report["added"]) > 40:
         print(f"    ... and {len(report['added']) - 40} more")
@@ -368,7 +438,7 @@ def backup_of(path):
         old.unlink()
 
 
-def update_from_groupings(path, groups):
+def update_from_groupings(path, groups, books=()):
     """Used by the programs' "update" button: the lists came straight from the Club."""
     path = Path(path)
     existing, old_lists, version = read_catalog(path)
@@ -377,7 +447,7 @@ def update_from_groupings(path, groups):
         print("The Club sent its lists without any episodes that can be read, so nothing was changed.")
         return 1
     before = json.dumps([existing, old_lists], sort_keys=True)
-    merged, report = merge(existing, None, found=groups)
+    merged, report = merge(existing, None, found=groups, books=books)
     print_report(report, count, len(merged))
     lists = make_lists(report["groupings"], old_lists)
     if json.dumps([merged, lists], sort_keys=True) == before:

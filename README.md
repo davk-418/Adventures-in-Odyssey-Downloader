@@ -93,7 +93,7 @@ Double-click `AIO Downloader.pyw`.
 1. Click **Sign in**. The Club's own login page opens, so the app never sees your password.
 2. Pick your profile and type its PIN if it has one.
 3. The first time, the app reads the Club's lists (series, collections, new episodes). This can take a few minutes.
-4. Open something under **Albums**, **Club Seasons**, **Series & Story Arcs** or **Collections**, or type what you want and click **Search**.
+4. Open something under **Albums**, **Club Seasons**, **Series & Story Arcs**, **Collections** or **Audiobooks**, or type what you want and click **Search**.
 5. Tick the episodes and click **Download**.
 
 While it downloads, you can tick more episodes and click **Add to queue**. Files go to your Downloads folder until you pick another.
@@ -149,7 +149,7 @@ The format comes from [CATEIN](https://github.com/CATEIN). You can make or edit 
 
 ## Where files go
 
-Albums and Club seasons get their own folder. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Playlists keep their order.
+Albums and Club seasons get their own folder, and audiobooks are saved in `Audiobooks`, numbered by book. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Playlists keep their order.
 
 ## Tags
 

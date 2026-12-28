@@ -239,7 +239,7 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.3"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.4"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
@@ -639,7 +639,7 @@ class Backend:
                                      [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", c["title"] or "")]))
 
     def browse(self):
-        out = {"albums": [], "seasons": [], "series": [], "collections": []}
+        out = {"albums": [], "seasons": [], "series": [], "collections": [], "audiobooks": []}
         if not self._catalog:
             return out
         members = {}
@@ -647,6 +647,11 @@ class Backend:
             for c in aio.memberships(r):
                 members.setdefault(aio.collection_key(c), []).append((c.get("track") or 0, r.get("number") or 0, r))
         for i, c in enumerate(self._collections()):
+            if c["kind"] == "audiobook":                   # one card per book, each with its own cover
+                for track, _, r in sorted(members.get(c["key"], []), key=lambda m: m[:2]):
+                    number = "" if "[BONUS]" in r["title"] or not track else f"{track}. "
+                    out["audiobooks"].append([r["id"], number + r["title"], r.get("cover") or "", i])
+                continue
             group = {"album": "albums", "club_season": "seasons", "series": "series"}.get(c["kind"], "collections")
             recs = [r for _, _, r in sorted(members.get(c["key"], []), key=lambda m: m[:2])]
             cover = "" if group == "seasons" else self._cover_for(c, recs)
@@ -858,6 +863,15 @@ class Backend:
         if str(url).startswith(aio.APP_ORIGIN + "/"):
             webbrowser.open(url)
         return {"ok": True}
+
+    def open_book(self, content_id):
+        r = next((r for r in (self._catalog or {}).get("records", []) if r.get("id") == content_id), None)
+        if not r:
+            return {"ok": False, "error": "That book is no longer there."}
+        self._flags = {}
+        return {"page": {"title": r["title"], "cover": r.get("cover") or "",
+                         "link": f"{aio.APP_ORIGIN}/content/{r['id']}"},
+                "ok": True, "items": [self._item(r)], "unknown": [], "notes": [], "bonus": 0, "ambiguous": False}
 
     def update_from_club(self):
         if not self._session:
@@ -1154,7 +1168,7 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
 <script>
 const $=id=>document.getElementById(id),show=(id,on)=>$(id).classList.toggle("hide",!on);
 let api,since=0,poll=null,profiles=[],pkey=null,theme="system",formats={},lists=null,lastSearch=null,inBatch=new Set(),active=new Set(),lastFocus=null,tab="albums",newest=false,page=null,needLists=false,updating=false;
-const TABS=[["albums","Albums"],["seasons","Club Seasons"],["series","Series & Story Arcs"],["collections","Collections"]];
+const TABS=[["albums","Albums"],["seasons","Club Seasons"],["series","Series & Story Arcs"],["collections","Collections"],["audiobooks","Audiobooks"]];
 function msg(id,t,k){const e=$(id);e.textContent=t||"";e.className="msg "+(k||"")}
 function say(t,k){msg($("app-view").classList.contains("hide")?"m1":"m3",t,k)}
 function dialogs(){const open=!$("modal").classList.contains("hide")||!$("settings").classList.contains("hide");
@@ -1170,10 +1184,11 @@ function pageHead(p){page=p||null;$("lbonus").replaceChildren();show("listtop",!
 function empty(){pageHead();const bar=el("div");bar.id="tabs";bar.setAttribute("role","tablist");
  for(const [name,title] of TABS){const b=el("button","",title);b.setAttribute("role","tab");b.setAttribute("aria-selected",name===tab);b.onclick=()=>{tab=name;empty();$("items").querySelector('[aria-selected=true]').focus()};bar.append(b)}
  if(tab==="albums"){const b=el("button","",newest?"Newest first ↓":"Oldest first ↑");b.id="order";b.title="Change the order";b.onclick=()=>{newest=!newest;api.set_option("gui_newest",newest);empty();$("order").focus()};bar.append(b)}
- let rows=lists?lists[tab]:[];if(tab==="albums"&&newest)rows=[...rows].reverse();const grid=el("div",tab==="seasons"?"cards plain":tab==="collections"?"cards same":"cards");
- for(const [i,label,cover] of rows){const b=el("button");if(tab!=="seasons"){let art=el("div","noart");if(cover){art=el("img");art.src=cover;art.loading="lazy";art.alt=""}b.append(art)}
-  b.append(el("span","",label.replace(/^Album /,"")));b.onclick=()=>openList(i);grid.append(b)}
- $("items").replaceChildren(bar,rows.length?grid:el("div","empty",tab==="series"?"The series list comes from the Club. Sign in, then use Settings > Update from the Club.":"Nothing here yet."));
+ let rows=lists?lists[tab]:[];if(tab==="albums"&&newest)rows=[...rows].reverse();const grid=el("div",tab==="seasons"?"cards plain":tab==="collections"||tab==="audiobooks"?"cards same":"cards");
+ for(const [i,label,cover,all] of rows){const b=el("button");if(tab!=="seasons"){let art=el("div","noart");if(cover){art=el("img");art.src=cover;art.loading="lazy";art.alt=""}b.append(art)}
+  b.append(el("span","",label.replace(/^Album /,"")));b.onclick=()=>tab==="audiobooks"?openBook(i):openList(i);grid.append(b)}
+ if(tab==="audiobooks"&&rows.length){const b=el("button","","Show all as a list");b.id="order";b.onclick=()=>openList(rows[0][3]);bar.append(b)}
+ $("items").replaceChildren(bar,rows.length?grid:el("div","empty",tab==="series"||tab==="audiobooks"?"This list comes from the Club. Sign in, then use Settings > Update from the Club.":"Nothing here yet."));
  $("items").scrollTop=0;counts()}
 function boxes(){return [...document.querySelectorAll("#items .item input")]}
 function ticked(){return boxes().filter(c=>c.checked).map(c=>c.dataset.k)}
@@ -1197,6 +1212,7 @@ function report(r,again){const bits=[];if(r.unknown.length){const t="Not found: 
  bits.push(...r.notes);msg("m2",bits.join("  ")||(r.items.length?"":"Nothing found."),r.unknown.length?"warn":"");
  if(r.bonus){const b=el("button","link",`Include ${r.bonus} bonus item${r.bonus>1?"s":""}`);b.onclick=again;$(page?"lbonus":"m2").append(b)}}
 async function openList(i,bonus){const r=await api.open_collection(i,!!bonus);if(!r.ok){msg("m2",r.error,"bad");return}render(r);report(r,()=>openList(i,true));$("back").focus()}
+async function openBook(id){const r=await api.open_book(id);if(!r.ok){msg("m2",r.error,"bad");return}render(r);report(r);$("back").focus()}
 async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$("folder").value=s.folder;formats=s.formats;$("ver").textContent=s.version;
  $("fmt").replaceChildren(...Object.keys(formats).map(f=>new Option(f.toUpperCase(),f)));$("fmt").value=formats[s.format]?s.format:"mp3";paintQuality(s.quality);
  $("folders").value=s.folders;if(s.log_height)$("log").style.height=s.log_height+"px";
