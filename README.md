@@ -11,6 +11,14 @@ There are two ways to use it:
 - **Window version** (double-click `AIO Downloader.pyw`): sign in, pick, download. Start here.
 - **Console** (double-click `AIO Downloader (console).bat`): type what you want.
 
+## Screenshots
+
+![Browsing albums](screenshots/home.jpg)
+
+![Picking episodes from an album](screenshots/album.jpg)
+
+<img src="screenshots/preview.jpg" width="49%" alt="Episode preview" valign="top"> <img src="screenshots/settings.jpg" width="49%" alt="Settings" valign="top">
+
 ## What's in the folder
 
 ```
