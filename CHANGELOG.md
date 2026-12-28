@@ -2,6 +2,10 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.5
+
+- Series and sagas are listed and tagged in episode-number order.
+
 ## V9.4
 
 - Audiobooks: a new Audiobooks tab, one card per book. They are saved in an `Audiobooks` folder, numbered by book, with the book's cover.

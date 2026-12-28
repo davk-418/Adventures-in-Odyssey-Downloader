@@ -239,7 +239,7 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.4"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.5"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),

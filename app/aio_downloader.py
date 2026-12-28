@@ -75,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.4"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.5"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -633,6 +633,8 @@ def add_lists(episodes, lists):
         if not kind:
             continue
         members = [by_id[i] for i in group.get("items", []) if i in by_id and by_id[i].get("media") != "video"]
+        if kind == "series":                             # a story runs in episode-number order
+            members.sort(key=lambda r: (r.get("number") is None, r.get("number") or 0, r.get("suffix") or ""))
         for track, e in enumerate(members, 1):
             entries = ([e["collection"]] if e.get("collection") else []) + list(e.get("also") or [])
             if any(c.get("kind") == kind and str(c.get("title")).lower() == group["name"].lower() for c in entries):
