@@ -2,6 +2,10 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.7
+
+- The window version can be started with a `.aiopl` file, and lists it right away (AIO Player uses this for missing episodes).
+
 ## V9.6
 
 - A pasted link to a brand-new audiobook no longer tags it as the last of its set (book 8 was `8/8`).

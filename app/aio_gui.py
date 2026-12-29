@@ -239,7 +239,7 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.6"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.7"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
@@ -324,6 +324,7 @@ def clean_cover(recs, fallback="", number=None):
 
 # ——— The program behind the window ——————————————————————————————————————————
 class Backend:
+    _opened = False
     """Everything the page can ask for. Names starting with _ are private (not reachable from the page)."""
 
     def __init__(self, base=None, sink=None, load=True):
@@ -366,8 +367,14 @@ class Backend:
     # ---- state shown on the page
     def state(self):
         s = self._settings
+        # a playlist file the program was started with (AIO Player sends missing episodes this way)
+        opened = os.environ.pop("AIO_OPEN_PLAYLIST", "")
+        if not opened and len(sys.argv) > 1 and sys.argv[1].lower().endswith(".aiopl") and not self._opened:
+            opened = sys.argv[1]
+        self._opened = True
         fmt = s.get("gui_format", "mp3")
-        return {"newest": bool(s.get("gui_newest")),
+        return {"open": opened if opened and Path(opened).is_file() else "",
+                "newest": bool(s.get("gui_newest")),
                 "need_lists": bool(self._catalog) and not self._catalog.get("lists_by_id"),
                 "signed_in": bool(self._session), "name": self._name, "can_switch": bool(self._access), "folder": self._folder(), "version": GUI_VERSION,
                 "formats": aio.FORMATS, "folders": self._folders(), "log_height": s.get("gui_log_height"),
@@ -1220,7 +1227,7 @@ async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$
  $("enter").value=s.enter||"newline";$("threads").value=s.threads;
  for(const [k,label] of s.all_fields){const l=document.createElement("label"),c=document.createElement("input");c.type="checkbox";c.value=k;c.checked=s.fields.includes(k);l.append(c,label);$("fields").appendChild(l)}
  newest=s.newest;lists=await api.browse();empty();needLists=s.need_lists;show("activity",true);details(false);if(s.signed_in)autoUpdate();if(!s.pywebview)msg("m1","pywebview is missing; only the cURL option works.","warn");
- if(!s.catalog)msg("m2","catalog.json was not found next to this file.","bad");if(s.running)watch()}
+ if(!s.catalog)msg("m2","catalog.json was not found next to this file.","bad");if(s.running)watch();if(s.open){$("q").value=s.open;find()}}
 window.addEventListener("pywebviewready",init);
 $("signin").onclick=async()=>{$("signin").disabled=true;msg("m1","Finish signing in in the other window.");
  const r=await api.sign_in();$("signin").disabled=false;if(!r.ok){msg("m1",r.error,"bad");return}showProfiles(r,false)};

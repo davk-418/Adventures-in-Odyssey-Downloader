@@ -16,10 +16,10 @@ if ! "$ROOT/.venv/bin/python" -c 'import webview' >/dev/null 2>&1; then
     problem "AIO Downloader is not set up yet (or its folder was moved). In a terminal, run: bash linux/setup.sh"
     exit 1
 fi
-run() { "$ROOT/.venv/bin/python" -B "$ROOT/app/aio_gui.py"; }
+run() { "$ROOT/.venv/bin/python" -B "$ROOT/app/aio_gui.py" "$@"; }
 # started from a menu or app there is no terminal, so keep any error in a file
 if [ ! -t 2 ]; then mkdir -p "$ROOT/data"; exec 2>"$ROOT/data/start.log"; fi
-if ! run; then
+if ! run "$@"; then
     problem "AIO Downloader could not start. The reason is in data/start.log in its folder."
     exit 1
 fi

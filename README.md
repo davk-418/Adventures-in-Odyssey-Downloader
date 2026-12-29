@@ -17,6 +17,8 @@ There are two ways to use it:
 
 ![Picking episodes from an album](screenshots/album.jpg)
 
+![Audiobooks](screenshots/audiobooks.jpg)
+
 <img src="screenshots/preview.jpg" width="49%" alt="Episode preview" valign="top"> <img src="screenshots/settings.jpg" width="49%" alt="Settings" valign="top">
 
 ## What's in the folder
