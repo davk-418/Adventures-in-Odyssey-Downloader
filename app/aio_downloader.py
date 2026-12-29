@@ -75,7 +75,7 @@ ONE_FOLDER = "Adventures in Odyssey"   # the single subfolder of the "one" choic
 CONFIG = {"format": OUTPUT_FORMAT, "quality": MP3_QUALITY, "folders": "each"}
 FOLDER_CHOICES = {"each": "a folder per album or season", "one": f'everything in one "{ONE_FOLDER}" folder',
                   "none": "no subfolders"}
-VERSION = "V9.5"                    # raise this with every released change (Vx.x); see CHANGELOG.md
+VERSION = "V9.6"                    # raise this with every released change (Vx.x); see CHANGELOG.md
 
 # Output formats, and the quality choices of each (the first is the default). The source is AAC 256k, so
 # nothing sounds better than m4a "original"; the other choices trade size or compatibility.
@@ -860,7 +860,9 @@ def note_details(rec, data):
 def tags_from_record(rec):
     col = rec.get("collection") or {}
     if "main_track" in col:          # track among the main episodes; bonus items get no track number
-        track = f"{col['main_track']}/{col['main_track_total']}" if col.get("main_track") else ""
+        track = str(col["main_track"] or "")
+        if track and col.get("main_track_total"):            # unknown for a brand-new audiobook
+            track += f"/{col['main_track_total']}"
     elif col.get("track"):
         track = f"{col['track']}/{col['track_total']}"
     else:
@@ -2011,7 +2013,9 @@ def _search_term(text, catalog, strip, use_named):
                 if alt:
                     scoped = sorted(alt, key=lambda r: (group_index(r), placed(r)[1].get("track") or 0))
                     T.unknown = [u for u in T.unknown if not u.startswith("#")]
-                    T.notes.append("Read " + ", ".join(map(str, plain)) + " as the episode's position in that album or season.")
+                    what = "the book number" if all(placed(r)[1].get("kind") == "audiobook" for r in scoped) \
+                        else "the episode's position in that album or season"
+                    T.notes.append("Read " + ", ".join(map(str, plain)) + f" as {what}.")
             if found and not scoped:
                 T.unknown.append(" ".join(f"#{r['number']}{r.get('suffix') or ''}" for r in found[:5]) + " (not in that album or season)")
             found = scoped
@@ -2188,9 +2192,9 @@ def record_from_live(data, content_id):
         col = {"kind": kind, "number": num, "title": ctitle, "track": None, "track_total": None,
                "main_track": None, "main_track_total": None}
     if data.get("subtype") == "Audiobook" or album.lower() == "audiobook":      # "#8:" is book 8, not episode 8
-        col = {"kind": "audiobook", "number": None, "title": "Audiobooks", "track": number, "track_total": number,
+        col = {"kind": "audiobook", "number": None, "title": "Audiobooks", "track": number, "track_total": None,
                "main_track": None, "main_track_total": None}
-        col = dict(col, main_track=number, main_track_total=number) if number else dict(col, track=None)
+        col = dict(col, main_track=number) if number else dict(col, track=None)
         number, suffix = None, ""
     medium = data.get("thumbnail_medium") or data.get("thumbnail_large") or data.get("thumbnail_small") or ""
     path = unquote(urlparse(data.get("download_url") or "").path).lstrip("/")

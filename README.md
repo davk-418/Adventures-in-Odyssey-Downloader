@@ -1,6 +1,6 @@
 # Adventures in Odyssey Downloader
 
-Download episodes from the Adventures in Odyssey Club as tagged audio files (MP3 by default) with cover art, sorted into album and season folders. Windows 10 and 11, Linux and Mac.
+Download episodes from the Adventures in Odyssey Club as tagged audio files (MP3 by default) with cover art, sorted into folders such as albums, seasons and audiobooks. Windows 10 and 11, Linux and Mac.
 
 **Want to listen to your downloads?** Try [AIO Player](https://github.com/davk-418/Adventures-in-Odyssey-Player), a companion player for the files this program saves.
 
@@ -26,6 +26,8 @@ AIO Downloader.pyw             the window version
 AIO Downloader (console).bat   the console version
 README.md, CHANGELOG.md
 app\                           the program and the episode list (nothing to open here)
+linux\, mac\                   setup and start scripts for Linux and Mac
+screenshots\                   the pictures in this README
 data\                          made on first run: your settings, saved sign-in and cover cache
 ```
 
@@ -40,8 +42,8 @@ data\                          made on first run: your settings, saved sign-in a
    pip install adventuresinodyssey --no-deps
    ```
 
-   `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the GUI.
-4. Download `AIO-Downloader-V9.1.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
+   `pywebview` and `adventuresinodyssey` (by [CATEIN](https://github.com/CATEIN/adventuresinodyssey-py)) are only needed for the window version.
+4. Download the Windows zip (`AIO-Downloader-V….zip`) from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it.
 
 **Updating from V7:** unzip into your old folder. Your settings and saved sign-in move into `data` by themselves. Then delete the old `AIO_Downloader_GUI.py`, `AIO_Downloader_V7.py`, `build_catalog.py`, `catalog.json` and `__pycache__`.
 
@@ -49,7 +51,7 @@ data\                          made on first run: your settings, saved sign-in a
 
 Needs a 64-bit PC and a fairly recent distribution (for example Ubuntu 24.04). It has been tested on Ubuntu 24.04 with a stand-in for the Club, not yet on a real desktop.
 
-1. Download `AIO-Downloader-V9.1-linux.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it somewhere you'll keep it.
+1. Download the Linux zip (`AIO-Downloader-V…-linux.zip`) from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest) and unzip it somewhere you'll keep it.
 2. Open a terminal in the `AIO Downloader` folder (in most file managers: right-click > **Open in Terminal**).
 3. Run `bash linux/setup.sh`. If system packages are missing, it shows the command and asks before running it. The Python packages go into a `.venv` folder here.
 4. Open **AIO Downloader** from your apps menu, or run `bash linux/start.sh`.
@@ -70,7 +72,7 @@ Everything below works the same, with these differences:
 
 **Not yet tested on a real Mac.** Needs macOS with Python 3.10 or newer and FFmpeg. The setup installs both with [Homebrew](https://brew.sh), so install that first if you don't have it (it needs an administrator account). Use an Apple Silicon Mac on macOS 15 or newer if you can: on an Intel or older Mac, Homebrew may spend an hour or more building FFmpeg.
 
-1. Download `AIO-Downloader-V9.1-mac.zip` from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest), open it, and move the `AIO Downloader` folder somewhere you'll keep it, such as your home folder.
+1. Download the Mac zip (`AIO-Downloader-V…-mac.zip`) from the [latest release](https://github.com/davk-418/adventures-in-odyssey-downloader/releases/latest), open it, and move the `AIO Downloader` folder somewhere you'll keep it, such as your home folder.
 2. Open **Terminal**. Type `bash ` (with a space), drag `mac/setup.sh` from the folder into the Terminal window, and press Return. It asks before installing anything with Homebrew.
 3. Open **AIO Downloader** from the Applications folder in your home folder, or search for it with Spotlight.
 
@@ -93,16 +95,16 @@ Double-click `AIO Downloader.pyw`.
 1. Click **Sign in**. The Club's own login page opens, so the app never sees your password.
 2. Pick your profile and type its PIN if it has one.
 3. The first time, the app reads the Club's lists (series, collections, new episodes). This can take a few minutes.
-4. Open something under **Albums**, **Club Seasons**, **Series & Story Arcs**, **Collections** or **Audiobooks**, or type what you want and click **Search**.
+4. Open something under **Albums**, **Club Seasons**, **Series & Story Arcs**, **Collections** or **Audiobooks**, or type what you want and click **Search**. **Audiobooks** shows one card per book; **Show all as a list** lets you pick several.
 5. Tick the episodes and click **Download**.
 
 While it downloads, you can tick more episodes and click **Add to queue**. Files go to your Downloads folder until you pick another.
 
 **Preview** shows an episode's details, including views and bookmarks, and plays its promo clip if there is one. **Previous** and **Next** (or the arrow keys) move through the list you are looking at.
 
-The gear button has the theme and **Update from the Club**. File type and quality are under **Advanced settings** (the default is MP3 V0).
+The gear button has the theme (system, light or dark) and **Update from the Club**. File type and quality are under **Advanced settings** (the default is MP3 V0).
 
-**Keep me signed in** saves your sign-in and profile PINs in `data\aio_gui_session.json`, encrypted for your Windows account. Leave it off on a shared computer. **Sign out** deletes the file. Never share or upload it.
+**Keep me signed in** (ticked at first) saves your sign-in and profile PINs in `data\aio_gui_session.json`, encrypted for your Windows account. Untick it on a shared computer. **Sign out** deletes the file. Never share or upload it.
 
 **Sign in not working?** Open **Trouble signing in?** and paste a cURL instead (see below).
 
@@ -131,6 +133,8 @@ These work in both versions. Separate several with commas.
 | `album 57` | a whole album |
 | `club season 7` | a whole Club season |
 | `season 7 episode 3` | the third episode of a season |
+| `audiobooks` | all the audiobooks |
+| `audiobook 3` | one audiobook, by its book number |
 | `album 57 with bonus` | an album plus its bonus items |
 | `cars trains` | a search by title (typos are fine) |
 | `ttc`, `family portraits`, `btv the collection` | a collection |
@@ -149,7 +153,9 @@ The format comes from [CATEIN](https://github.com/CATEIN). You can make or edit 
 
 ## Where files go
 
-Albums and Club seasons get their own folder, and audiobooks are saved in `Audiobooks`, numbered by book. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Playlists keep their order.
+Albums and Club seasons get their own folder, and audiobooks are saved in `Audiobooks`, numbered by book. A collection, series or playlist is saved together in one folder with its own name, even though its episodes come from different albums. Series and sagas are numbered in episode order. Playlists keep their own order.
+
+This is the default layout; see [Subfolders](#subfolders) to change it.
 
 ## Tags
 
@@ -159,10 +165,15 @@ Every file gets these (ID3 tags on MP3s):
 |---|---|
 | Title | episode title |
 | Artist, album artist | Adventures in Odyssey |
-| Album | the album, Club season, collection, series or playlist |
-| Track | position in that list, such as 6/12 (bonus items get none) |
+| Album | the album (such as `#40 Out of Control`), Club season, collection, series or playlist, or `Audiobooks` |
+| Track | position in that list, such as 6/12, or the book number (bonus items in albums and seasons get none) |
 | Genre | Audio Drama |
-| Cover | album or collection art, or the episode's own art |
+| Cover | album or collection art, the book's cover, or the episode's own art |
+| Year | the year it first aired, when the Club gives it |
+| Composer | when the Club gives it |
+| Comment | the episode's link on the Club website |
+
+To give an episode its album's cover instead of its own picture, add its number to `app\album_covers.txt`.
 
 ## Formats
 
@@ -200,7 +211,7 @@ python app\aio_downloader.py --select "club season 8" --dry-run
 
 ## New episodes
 
-**Update from the Club** (gear button), or `update` in the console, reads the Club's current lists with your sign-in and adds anything new. The old list is backed up first. Installing a new version of this program replaces the list, so run the update again afterwards.
+**Update from the Club** (gear button), or `update` in the console, reads the Club's current lists with your sign-in and adds anything new, including audiobooks. The old list is backed up first. Installing a new version of this program replaces the list, so run the update again afterwards.
 
 You can also paste the link of an episode that isn't in the list yet. The link contains the episode's ID, so the program asks the Club about that ID using your sign-in, then downloads it. No cURL is needed for the link itself.
 

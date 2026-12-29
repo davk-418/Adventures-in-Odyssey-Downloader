@@ -2,6 +2,12 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.6
+
+- A pasted link to a brand-new audiobook no longer tags it as the last of its set (book 8 was `8/8`).
+- Clearer message for `audiobook 3`.
+- README brought up to date.
+
 ## V9.5
 
 - Series and sagas are listed and tagged in episode-number order.
