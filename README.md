@@ -246,4 +246,4 @@ The Mac and Linux versions are new and haven't been tried on a real Mac or Linux
 
 ## Older versions and credits
 
-Earlier versions are in [`archive`](archive). Original code by NotKevin; later versions by davk-418. The `.aiopl` playlist format is from [CATEIN's playlist creator](https://github.com/CATEIN/aio-playlist-creator).
+Earlier versions are in [`archive`](archive). Original code by [NotKevin](https://github.com/tacokev); later versions by davk-418. The `.aiopl` playlist format is from [CATEIN's playlist creator](https://github.com/CATEIN/aio-playlist-creator).
