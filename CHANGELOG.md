@@ -2,6 +2,10 @@
 
 Downloader (`app/aio_downloader.py`) and GUI (`app/aio_gui.py`) each carry their own version number (Vx.x).
 
+## V9.9
+
+- Comments added throughout all the code. It works the same.
+
 ## V9.8
 
 - When AIO Player opens the downloader for missing episodes, the download folder is filled in with the player's episode folder (your saved folder is not changed).

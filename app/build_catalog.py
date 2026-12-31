@@ -21,6 +21,12 @@ What it reads from the HAR (JSON responses only; keep aio_downloader.py in the s
 Tokens, PINs and e-mail addresses in the HAR are never read into the catalog. Delete the HAR afterwards:
 it contains your login.
 """
+# HOW THIS FILE IS LAID OUT
+#   reading the HAR file -> sorting each list into a kind -> making one record per
+#   episode -> audiobooks -> deciding each episode's main place -> merging with the
+#   existing catalog -> writing it.
+# A "HAR" is a browser's recording of its web traffic. A "grouping" is the Club's word
+# for an album, season, series or collection.
 import argparse
 import base64
 import json
@@ -32,6 +38,8 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
+# DEFAULT_VERSION is the catalog format. The patterns read the number at the start of
+# names: "#12a: Title" for episodes, "#3: " or "#68 1/2: " for groupings.
 DEFAULT_VERSION = 2
 SHORT_NAME = re.compile(r"^#\s*(\d{1,4})([a-z]?)\s*:\s*")
 GROUP_PREFIX = re.compile(r"^#\s*[\d.]+\s*½?\s*:\s*")
@@ -42,6 +50,7 @@ def app_dir():
     return Path(__file__).resolve().parent
 
 
+# clean() squeezes extra spaces out of a name.
 def clean(text):
     return re.sub(r"\s+", " ", text or "").strip()
 
@@ -55,6 +64,8 @@ def encode_url(url):
 
 
 # ——— Reading the HAR ——————————————————————————————————————————————————————
+# Gives back every JSON answer in the recording, as (address, data). "yield" hands them
+# over one at a time.
 def json_bodies(har_path):
     har = json.loads(Path(har_path).read_text(encoding="utf-8"))
     for entry in har.get("log", {}).get("entries", []):
@@ -62,6 +73,7 @@ def json_bodies(har_path):
         text = content.get("text")
         if not text:
             continue
+        # Some answers are stored as base64 text and need decoding first.
         if content.get("encoding") == "base64":
             try:
                 text = base64.b64decode(text).decode("utf-8", errors="replace")
@@ -73,6 +85,7 @@ def json_bodies(har_path):
             continue
 
 
+# Looks all the way down through nested data (the function calls itself).
 def find_groupings(data):
     """Every object that looks like a content grouping (has an id, a name and a contentList)."""
     if isinstance(data, dict):
@@ -94,6 +107,7 @@ def split_club_seasons(episodes):
 
 def classify(g):
     """-> (kind, number, title). kind: album, special, club_season, episodes or ignore."""
+    # The order of these tests matters: the first one that fits wins.
     gtype = (g.get("type") or "").strip()
     name = clean(g.get("name"))
     number = str(g.get("album_number") or "").strip()
@@ -119,6 +133,7 @@ def classify(g):
 
 
 # ——— Turning API items into catalog records ———————————————————————————————
+# Bonus items are marked, lettered (731a), videos, or titled "BONUS".
 def is_bonus(rec):
     return bool(rec.get("bonus")) or bool(rec.get("suffix")) or rec.get("media") == "video" \
         or rec["title"].upper().startswith("BONUS")
@@ -144,6 +159,7 @@ def make_record(item):
 
 def build_group_records(g, kind, number, title):
     """The records of one album / season / special collection, with positions in it."""
+    # One pass to make the records, then letter the bonus items, then number the tracks.
     recs = []
     for it in g["contentList"]:
         r = make_record(it)
@@ -163,6 +179,7 @@ def build_group_records(g, kind, number, title):
             letters += 1
     mains = [r for r in recs if not is_bonus(r)]
     cover = encode_url(g.get("imageURL"))
+    # Albums share the album's picture; Club season episodes keep their own.
     for i, r in enumerate(recs, 1):
         r["cover"] = r["cover_medium"] if kind == "club_season" else (cover or r["cover_medium"])
         r["collection"] = OrderedDict(
@@ -187,6 +204,7 @@ def find_audiobooks(data):
             yield from find_audiobooks(v)
 
 
+# The book number, from the Club's field or else from the "#8:" at the start.
 def book_number(item):
     m = SHORT_NAME.match(clean(item.get("short_name")))
     number = str(item.get("episode_number") or (m.group(1) if m else ""))
@@ -196,6 +214,7 @@ def book_number(item):
 def merge_audiobooks(existing, items):
     """Add or refresh the audiobooks. Returns (new records, changed records).
     They have no episode number: their place is the book number, inside "Audiobooks"."""
+    # "places" maps each book's id to its position.
     by_id = {e["id"]: e for e in existing}
     books = OrderedDict((i["id"], i) for i in items)
     known = [e for e in existing if (e.get("collection") or {}).get("kind") == "audiobook"]
@@ -206,6 +225,7 @@ def merge_audiobooks(existing, items):
         if i not in places:
             spare += 1
             places[i] = spare
+    # Make a record for each new book, and update the picture of known ones.
     added, changed = [], []
     for i, b in books.items():
         picture = encode_url(b.get("thumbnail_medium") or b.get("thumbnail_small"))
@@ -218,6 +238,7 @@ def merge_audiobooks(existing, items):
         elif picture and old.get("cover") != picture:
             old.update(cover_small=picture, cover_medium=picture, cover=picture)
             changed.append(old)
+    # Every book is given the same total, so all of them may need updating.
     everyone = known + [e for e in added]
     for e in everyone:
         track, total = places[e["id"]], len(everyone)
@@ -238,6 +259,7 @@ def same_list(a, b):
     return (a.get("kind"), a.get("number"), a.get("title")) == (b.get("kind"), b.get("number"), b.get("title"))
 
 
+# "rank" decides which list is the episode's home: the higher number wins.
 def place(old, col, cover):
     """Record that `old` appears in the list `col`. A season beats an album, an album beats a collection;
     the list that loses is kept under "also". Returns True if the home changed."""
@@ -268,6 +290,7 @@ def place(old, col, cover):
 
 
 # ——— Merging ———————————————————————————————————————————————————————————————
+# Lists that are left out entirely.
 SKIP_LISTS = ("helpful club tips",)
 
 
@@ -278,6 +301,7 @@ def har_groupings(har_path):
 
 def make_lists(groupings, old=()):
     """The Club's albums, series and collections as {id, kind, name, cover, items}, for links and browsing."""
+    # Start from the old lists, so ones not seen this time are kept.
     lists = {g["id"]: g for g in old}
     for g in groupings.values():
         gtype = (g.get("type") or "").lower()
@@ -295,6 +319,8 @@ def make_lists(groupings, old=()):
     return list(lists.values())
 
 
+# The main step. "found" is used when the lists come straight from the Club instead of a
+# HAR. "report" collects what happened, to print afterwards.
 def merge(existing, har_path, replace_existing=False, found=None, books=()):
     by_id = {e["id"]: e for e in existing}
     paths = {e["audio_path"]: e for e in existing}
@@ -310,9 +336,11 @@ def merge(existing, har_path, replace_existing=False, found=None, books=()):
             groupings[g["id"]] = g                  # a grouping seen on several pages: keep the fullest copy
     report["groupings"] = groupings
 
+    # A copy of how things were, to tell afterwards what changed.
     before = {e["id"]: (e.get("collection"), e.get("cover"), e.get("also")) for e in existing}
     new_records, seen_ids, touched = [], set(), {}
     episode_homes = []
+    # Go through every grouping and add or update its episodes.
     for g in groupings.values():
         kind, number, title = classify(g)
         if kind == "ignore":
@@ -351,6 +379,7 @@ def merge(existing, har_path, replace_existing=False, found=None, books=()):
                 place(old, col, cover)
                 touched[rec["id"]] = old
 
+    # Lists such as "Episodes 751 to 800" come last, so they only add what nothing else had.
     for g in episode_homes:                          # episodes whose album page was not captured
         for item in g["contentList"]:
             rec = make_record(item)
@@ -369,6 +398,7 @@ def merge(existing, har_path, replace_existing=False, found=None, books=()):
         report["groups"] += 1
     report["added"] += new_books
 
+    # Put old and new together, then fix up reruns, seasons and the report.
     merged = existing + new_records + new_books
     used = {(e["number"], e.get("suffix") or "") for e in existing if e.get("number") is not None}
     for r in new_records:          # a rerun in a collection keeps no number, so "420" still means episode 420
@@ -414,6 +444,8 @@ def print_report(report, before, after):
         print("  WARNING: " + w)
 
 
+# Written to a temporary file first and then renamed, so a problem partway cannot leave
+# a half-written catalog.
 def write_catalog(out, version, merged, lists):
     payload = OrderedDict(version=version, generated=f"{date.today():%Y-%m-%d}", count=len(merged),
                           lists=lists, episodes=merged)
@@ -423,6 +455,7 @@ def write_catalog(out, version, merged, lists):
     print(f"Wrote {out.name} ({len(merged)} items, {len(lists)} albums, series and collections).")
 
 
+# Returns (episodes, lists, version); all empty if there is no catalog yet.
 def read_catalog(path):
     if not path.exists():
         return [], [], DEFAULT_VERSION
@@ -446,6 +479,7 @@ def update_from_groupings(path, groups, books=()):
     if not any(make_record(item) for g in groups for item in g.get("contentList") or []):
         print("The Club sent its lists without any episodes that can be read, so nothing was changed.")
         return 1
+    # Compare before and after as text, so nothing is rewritten when nothing changed.
     before = json.dumps([existing, old_lists], sort_keys=True)
     merged, report = merge(existing, None, found=groups, books=books)
     print_report(report, count, len(merged))
@@ -459,6 +493,7 @@ def update_from_groupings(path, groups, books=()):
     return 0
 
 
+# The command line version: read the catalog, merge the HAR, report, then write.
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Build or update catalog.json from a HAR export of the Club app.")
     ap.add_argument("har", help="the .har file saved from Firefox")

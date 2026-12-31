@@ -24,6 +24,16 @@ Sign-in not working? Open "Use a cURL instead" in the window and paste one, exac
 Downloading uses the Club the same way its website does. Check the Club's terms if you are unsure.
 """
 
+# HOW THIS FILE IS LAID OUT, top to bottom:
+#   1. sign-in settings, and capturing what the downloader prints
+#   2. protecting the saved sign-in on disk
+#   3. turning the Club's episode details into what the preview shows
+#   4. the Backend class: everything the window can ask for (sign in, search, browse, preview, download)
+#   5. PAGE: the window itself (styles, layout and script) as one long piece of text
+#   6. main(): opens the window
+#
+# The downloading itself lives in aio_downloader.py, imported here as "aio". This file is the
+# window on top of it: the page calls a Backend method, and the method uses aio.
 import json
 import os
 import re
@@ -45,6 +55,7 @@ import subprocess
 import webbrowser
 from pathlib import Path
 
+# Make aio_downloader.py importable however this file was started.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import aio_downloader as aio
@@ -57,6 +68,8 @@ try:
 except ImportError:
     webview = None
 
+# ---------- signing in ----------
+# The Club's sign-in service, and the address it sends the browser back to when done.
 OAUTH_BASE = "https://fotf.my.site.com/aio/services/oauth2"
 REDIRECT_URI = "https://app.adventuresinodyssey.com/callback"
 # The Club's sign-in key is not written here. It is read from the "adventuresinodyssey" package (by CATEIN,
@@ -83,6 +96,9 @@ CLIENT_ID, CLIENT_SECRET = load_client()
 NO_CLIENT = ("Sign-in needs one more package. " +
              ("In Command Prompt run:  pip install adventuresinodyssey --no-deps  then reopen this program."
               if os.name == "nt" else f"Run the setup again:  {aio.SETUP_COMMAND}"))
+# EXPERIENCE and USER_AGENT are sent with requests, as the Club's website would.
+# ANSI matches the color codes in console output; COLORS turns them into the window's
+# styles. MAX_LOG caps how many log lines are kept.
 EXPERIENCE = "Adventures In Odyssey"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/130.0.0.0 Safari/537.36")
@@ -93,15 +109,18 @@ MAX_LOG = 4000
 
 
 # ——— Capture what the downloader prints, so it can be shown in the window ————————————
+# Stands in for the console (see main): everything printed lands in a list the page reads.
 class LogSink:
     def __init__(self):
         self.lines, self.lock, self.buf, self.dropped = [], threading.Lock(), "", 0
 
+    # Text arrives in arbitrary pieces, so hold it until a full line is complete.
     def write(self, text):
         with self.lock:
             self.buf += text.replace("\r\n", "\n").replace("\r", "\n")
             while "\n" in self.buf:
                 line, self.buf = self.buf.split("\n", 1)
+                # The line's color code tells whether it was an error, success or warning.
                 kind = "info"
                 for m in ANSI.finditer(line):
                     kind = next((COLORS[c] for c in m.group(1).split(";") if c in COLORS), kind)
@@ -119,6 +138,7 @@ class LogSink:
     def isatty(self):
         return False
 
+    # The page says how many lines it has seen and gets only the newer ones.
     def since(self, n):
         with self.lock:
             return self.dropped + len(self.lines), [list(x) for x in self.lines[max(0, n - self.dropped):]]
@@ -149,6 +169,7 @@ def http_json(url, method="GET", headers=None, timeout=20, form=None):
 CUSTOM_NAME_KEYS = ("nickname", "profile_name", "profilename", "display_name", "displayname", "name", "first_name", "firstname")
 
 
+# Works out what to call a profile in the list.
 def profile_label(p):
     """"Custom name (username)", or just the username if the Club sent no custom name."""
     fields = {str(k).lower(): v for k, v in p.items()}
@@ -166,6 +187,7 @@ def _windows_crypt(data, encrypt):
     import ctypes
     from ctypes import wintypes
 
+    # A Windows structure describing a block of bytes, needed to call the functions below.
     class Blob(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
 
@@ -203,6 +225,8 @@ def _keyring_key(create):
     return bytes.fromhex(value)
 
 
+# Saved text starts with a two-character tag saying how it was protected:
+# "w:" Windows, "k:" system keyring, "x:" scrambled only (used when there is nothing to hide).
 def protect(text):
     data = (text or "").encode("utf-8")
     if os.name == "nt" and data:                 # if Windows cannot protect it, this raises and nothing is saved
@@ -228,6 +252,7 @@ def unprotect(blob):
     raise ValueError("unknown saved sign-in format")
 
 
+# Messages from the shared code are worded for the console; reword them for the window.
 def _window_words(text):
     """The console's advice ("type s") put in terms of this window."""
     for console, window in (("type s to paste a new one", "sign in again"),
@@ -239,8 +264,9 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.8"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.9"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
+# The ticks under "Preview shows" in Settings, in the order they are listed.
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
     ("aired", "Air date", True), ("writer", "Writer", True), ("verse", "Bible verse", False),
@@ -252,6 +278,7 @@ PREVIEW_FIELDS = [
 MAX_CLIP_BYTES = 15_000_000
 
 
+# Removes web page markup from the Club's text.
 def plain_html(value):
     text = re.sub(r"<[^>]+>", " ", str(value or ""))
     return aio.clean_text(html.unescape(text))
@@ -279,6 +306,7 @@ def as_mp3(audio):
             return f.read()
 
 
+# Every possible preview field is worked out here; preview() then keeps the ticked ones.
 def episode_facts(data):
     """Turn the Club's answer into {field key: text}."""
     def names(items, field="name"):
@@ -307,6 +335,7 @@ def episode_facts(data):
 NUMBER_BADGE = re.compile(r"/album-[\w.]+-med\.png$", re.I)      # the Club's album art with a big number on it
 
 
+# Picks the picture for a whole album or list. The player uses the same rule.
 def clean_cover(recs, fallback="", number=None):
     """Art without the number badge. The box art is usually on the bonus items, named like "01-title_med.jpg";
     failing that, the picture most episodes share, else the first episode's."""
@@ -323,12 +352,15 @@ def clean_cover(recs, fallback="", number=None):
 
 
 # ——— The program behind the window ——————————————————————————————————————————
+# One Backend is made per window. pywebview lets the page call its public methods by name,
+# and what they return (dictionaries, lists, text) arrives in the page's script.
 class Backend:
+    """Everything the page can ask for. Names starting with _ are private (not reachable from the page)."""
     _opened = False
     _given_folder = ""                  # where AIO Player wants this run's downloads; not saved
-    """Everything the page can ask for. Names starting with _ are private (not reachable from the page)."""
 
     def __init__(self, base=None, sink=None, load=True):
+        # Where the program and its data folder are.
         self._base = Path(base) if base else aio.app_dir()
         self._data = aio.data_dir(self._base)
         self._settings_path = str(self._data / "aio_settings.json")
@@ -340,13 +372,18 @@ class Backend:
         self._catalog = aio.load_catalog(str(self._base / "catalog.json")) if load else None
         self._win = None
         self._lock = threading.Lock()
+        # Sign-in state: access is the short-lived token, refresh gets a new one, viewer is the
+        # profile, and session is the set of headers every Club request needs.
         self._access = self._refresh = self._viewer = self._pin = self._name = None
         self._pending = None                      # access token waiting for a profile choice
         self._session = None
+        # _recs: episodes the page has been shown, by key, so it can refer to them later.
         self._recs = {}
         self._needs_pin = set()
         self._flags = {}
         self._pins = self._load_pins()           # profile id -> PIN, so switching back does not ask again
+        # Download state: what finished (_done), what was asked for (_batch), what was added
+        # while running (_queue), and whether more can still be added (_accepting).
         self._running = False
         self._results = []
         self._done, self._batch, self._queue, self._accepting = {}, [], [], False
@@ -366,10 +403,13 @@ class Backend:
         return pins
 
     # ---- state shown on the page
+    # Asked by the page when it opens and after signing in or out: everything it needs to
+    # set up the screen.
     def state(self):
         s = self._settings
         # a playlist file the program was started with (AIO Player sends missing episodes this way)
         opened = os.environ.pop("AIO_OPEN_PLAYLIST", "")
+        # Only the first call after starting may open a playlist.
         if not opened and len(sys.argv) > 1 and sys.argv[1].lower().endswith(".aiopl") and not self._opened:
             opened = sys.argv[1]
             if len(sys.argv) > 2 and os.path.isdir(sys.argv[2]):
@@ -392,6 +432,7 @@ class Backend:
                 "fields": s["gui_fields"] if isinstance(s.get("gui_fields"), list)
                           else [k for k, _, on in PREVIEW_FIELDS if on]}
 
+    # ---------- settings ----------
     def _save_setting(self, **kw):
         self._settings.update(kw)
         aio.save_settings(self._settings_path, self._settings)
@@ -407,6 +448,7 @@ class Backend:
             return self._settings.get("download_dir") or ""
         return aio.downloads_dir()
 
+    # The page asks for this repeatedly while something is running.
     def log(self, since=0):
         n, lines = self._sink.since(int(since))
         return {"n": n, "lines": lines, "running": self._running,
@@ -421,6 +463,8 @@ class Backend:
             return {"ok": False, "error": "pywebview is not installed (pip install pywebview)."}
         if not CLIENT_ID:
             return {"ok": False, "error": NO_CLIENT}
+        # This is "PKCE": we make a random secret and send only its fingerprint (challenge) to the
+        # login page. Later, sending the secret itself proves the same program is finishing the sign-in.
         verifier = secrets.token_urlsafe(64)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         params = {"response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT_URI,
@@ -429,9 +473,11 @@ class Backend:
         callback = self._wait_for_callback(url)
         if not callback:
             return {"ok": False, "error": "Sign-in was closed or timed out."}
+        # The login page comes back with a one-time code in the address...
         code = urllib.parse.parse_qs(urllib.parse.urlparse(callback).query).get("code", [None])[0]
         if not code:
             return {"ok": False, "error": "The Club did not send a sign-in code back."}
+        # ...which is swapped for the tokens.
         status, data = self._token({"grant_type": "authorization_code", "code": code, "redirect_uri": REDIRECT_URI,
                                     "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "code_verifier": verifier})
         if status != 200 or not data or not data.get("access_token"):
@@ -457,6 +503,7 @@ class Backend:
         return {"ok": True}
 
     def _profile_list(self):
+        # Ask the Club which profiles this account has.
         status, data = http_json(f"{aio.API_BASE}/viewer", headers=self._plain_headers(self._pending))
         profiles = (data or {}).get("profiles") if status == 200 else None
         if not profiles:
@@ -474,6 +521,7 @@ class Backend:
         closed = threading.Event()
         win = webview.create_window("Sign in to the Adventures in Odyssey Club", url, width=480, height=720)
         win.events.closed += lambda *a: closed.set()
+        # There is no notification for the redirect, so check the window's address a few times a second.
         end = time.monotonic() + LOGIN_TIMEOUT
         while time.monotonic() < end and not closed.is_set():
             try:
@@ -494,6 +542,7 @@ class Backend:
         return None
 
     def choose_profile(self, viewer_id, name, pin):
+        # A profile can only be chosen right after signing in or pressing Switch profile.
         if not self._pending:
             return {"ok": False, "error": "Sign in first."}
         pin = (pin or "").strip()
@@ -502,6 +551,7 @@ class Backend:
             pin = self._pins[viewer_id]
         if viewer_id in self._needs_pin and not pin:
             return {"ok": False, "error": "That profile has a PIN. Type it and press Continue."}
+        # Try the profile and PIN on a harmless request before accepting them.
         session = self._make_session(self._pending, viewer_id, pin)
         status, _ = http_json(f"{aio.API_BASE}/viewer/home", headers=session)
         if status in (401, 403):
@@ -547,6 +597,7 @@ class Backend:
             pass
         return {"ok": True}
 
+    # The other way in: a request copied from the browser's developer tools.
     def use_curl(self, text):
         sess = aio.session_from_lines((text or "").splitlines(), interactive=False)
         if not sess:
@@ -599,12 +650,15 @@ class Backend:
             return False
 
     # ---- find episodes
+    # Turns what was typed into a list of episodes. "text" may hold links, numbers, titles,
+    # album names or a playlist file, plus console-style options such as --format.
     def find(self, text, bonus=False):
         if not self._catalog:
             return {"ok": False, "error": "catalog.json was not found next to this file."}
         if not (text or "").strip():
             return {"ok": False, "error": "Paste a link, a number, or part of a title first."}
         text = ", ".join(line.strip().rstrip(",") for line in text.splitlines() if line.strip())
+        # Options typed after "--" apply to the download of these results only.
         flags = {}
         if "--" in text:
             text, flags, problems = aio.extract_flags(text)
@@ -613,6 +667,7 @@ class Backend:
         self._flags = flags                                    # apply to the next download of these results
         aio.INCLUDE_BONUS = bool(bonus)
         sel = self._select(text)
+        # If the Club rejected the sign-in, renew it and search once more.
         expired = any("did not accept the session" in u for u in sel.unknown) or \
             any(re.search(r"could not be used \(HTTP 40[13]\)", n) for n in sel.notes)
         if expired and self._refresh_access():
@@ -622,6 +677,8 @@ class Backend:
         aio.report_selection(sel)
         aio.INCLUDE_BONUS = False
         items, seen, hidden = [], set(), 0
+        # A part is either episodes that were clearly meant ("recs"), or several possible matches
+        # that you have to choose from (these arrive unticked).
         for part in sel.parts:
             recs, ask = (part[1], False) if part[0] == "recs" else (part[2][:aio.MENU_LIMIT], True)
             if ask:
@@ -637,12 +694,14 @@ class Backend:
                 "notes": [_window_words(n) for n in notes], "bonus": sel.skipped_bonus,
                 "ambiguous": any(i["ask"] for i in items)}
 
+    # The short description of an episode that the page shows as one row.
     def _item(self, r, ask=False, fmt=None):
         key = aio.rec_key(r)
         self._recs[key] = r
         return {"key": key, "label": aio.rec_line(r), "num": aio.rec_number(r), "title": r["title"],
                 "group": aio.album_tag(r.get("collection")) or "Other", "ask": ask, "exists": self._exists(r, fmt)}
 
+    # ---------- the home screen ----------
     # ---- browse by album or season
     def _collections(self):
         order = {"album": 0, "club_season": 1, "series": 2}
@@ -651,6 +710,7 @@ class Backend:
                                      [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", c["title"] or "")]))
 
     def browse(self):
+        # Builds the tabs: for each album, season and list, its position, name and cover.
         out = {"albums": [], "seasons": [], "series": [], "collections": [], "audiobooks": []}
         if not self._catalog:
             return out
@@ -676,6 +736,7 @@ class Backend:
             return clean_cover(recs, own, col["number"])
         return clean_cover(recs, own) if NUMBER_BADGE.search(own or "") else own
 
+    # The episodes of one album or list, in order.
     def open_collection(self, index, bonus=False):
         found = self._collections()
         if not 0 <= int(index) < len(found):
@@ -690,6 +751,7 @@ class Backend:
         group = aio.list_for(self._catalog, col) or {}
         cover = "" if col["kind"] == "club_season" else self._cover_for(col, recs)
         if col["kind"] in ("special", "series"):
+            # Episodes opened from a series are saved under the series, not their own album.
             shown = [aio.as_listed(r, aio.position_in(r, col["key"]), group.get("cover")) for r in shown]
             recs = [None] * total
         link = f"{aio.APP_ORIGIN}/contentGroup/{group['id']}" if group.get("id") else ""
@@ -697,6 +759,8 @@ class Backend:
                 "ok": True, "items": [self._item(r) for r in shown], "unknown": [], "notes": [],
                 "bonus": len(recs) - len(shown), "ambiguous": False}
 
+    # Uses the console's own understanding of links, numbers and titles. Without a sign-in
+    # ("_dry_run") searching still works; only downloading needs one.
     def _select(self, text):
         session = self._session or {"_dry_run": "1"}
         sel = aio.parse_selection(text, self._catalog, session=session)
@@ -704,6 +768,7 @@ class Backend:
             aio.add_club_results(sel, text, self._catalog, session)
         return sel
 
+    # Used to mark episodes "Saved": is the file already where a download would put it?
     def _exists(self, rec, fmt=None):
         d = self._folder()
         if not d:
@@ -725,6 +790,7 @@ class Backend:
         return {"folder": self._folder()}
 
     def set_folder(self, path):
+        # Remember a typed folder. Typing or browsing replaces the one AIO Player passed in.
         typed = (path or "").strip().strip('"\'').strip()          # an empty box stays empty, not "this folder"
         base = aio.resolve_download_dir(typed)[0] if typed else ""
         self._given_folder = ""
@@ -732,6 +798,7 @@ class Backend:
         return {"folder": base}
 
     def set_option(self, key, value):
+        # Only these settings may be changed by the page.
         if key in ("gui_format", "gui_cover", "gui_stay", "gui_theme", "gui_advanced", "gui_quality", "gui_fields", "gui_enter", "gui_folders",
                    "gui_log_height", "gui_newest", "workers"):
             self._save_setting(**{key: value})
@@ -757,6 +824,7 @@ class Backend:
             chosen = [key for key, _, on in PREVIEW_FIELDS if on]
         return chosen
 
+    # Details for the Preview pop-up.
     def preview(self, key):
         rec = self._recs.get(key)
         if not rec:
@@ -787,6 +855,7 @@ class Backend:
         rec = self._recs.get(key)
         if not rec or not rec.get("id"):
             return {"ok": False, "error": "Search again first."}
+        # API_GATE spaces out requests, so the Club is not asked too quickly.
         aio.API_GATE.wait(None)
         status, data = http_json(f"{aio.API_BASE}/content/{urllib.parse.quote(str(rec['id']))}"
                                  "?tag=true&series=true&recommendations=true&player=true&parent=true",
@@ -794,12 +863,14 @@ class Backend:
         url = (data or {}).get("download_url") if isinstance(data, dict) else None
         if not url:
             return {"ok": False, "error": f"The Club has no public clip for this episode (HTTP {status})."}
+        # Only fetch from the Club's own media servers, over https.
         if not url.startswith("https://") or not aio.host_allowed(url)[0]:
             return {"ok": False, "error": "The clip is not on the Club's media host."}
         audio, details = self._fetch_clip(url, data.get("signed_cookie"))
         if audio is None:
             aio.warn("Preview clip details: " + details.replace("\n", "  "))
             return {"ok": False, "error": "The preview clip couldn't be loaded. Details are in the activity log."}
+        # Recognize the audio type from the first bytes of the file.
         if audio[4:8] == b"ftyp":
             kind = "audio/mp4"
         elif audio[:3] == b"ID3" or audio[:2] in (b"\xff\xfb", b"\xff\xf3"):
@@ -852,6 +923,7 @@ class Backend:
         self._notice = None
         aio.EXTERNAL_CANCEL.clear()
 
+        # Work runs on its own thread so the window stays responsive.
         def run():
             try:
                 work()
@@ -874,6 +946,7 @@ class Backend:
         return {"path": str(picked[0]) if picked else ""}
 
     def open_link(self, url):
+        # Only links to the Club's own site may be opened from the page.
         if str(url).startswith(aio.APP_ORIGIN + "/"):
             webbrowser.open(url)
         return {"ok": True}
@@ -887,6 +960,7 @@ class Backend:
                          "link": f"{aio.APP_ORIGIN}/content/{r['id']}"},
                 "ok": True, "items": [self._item(r)], "unknown": [], "notes": [], "bonus": 0, "ambiguous": False}
 
+    # Fetch new episodes and lists from the Club and save them into catalog.json.
     def update_from_club(self):
         if not self._session:
             return {"ok": False, "error": "Sign in first."}
@@ -902,6 +976,7 @@ class Backend:
                 self._notice = ["bad", "The list was not updated. Show details for why."]
         return self._job(work)
 
+    # The backup way to update: build_catalog.py reads a .har file saved from the browser.
     def update_catalog(self):
         script = self._base / "build_catalog.py"
         if not script.exists():
@@ -936,6 +1011,7 @@ class Backend:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "path": str(path)}
 
+    # Copy the window's settings into the shared downloader before a download starts.
     def _apply_options(self, overwrite):
         fmt = self._settings.get("gui_format", "mp3")
         aio.CONFIG["format"] = fmt if fmt in aio.FORMATS else "mp3"
@@ -951,6 +1027,7 @@ class Backend:
             return {"ok": False, "error": "Nothing is ticked."}
         if not self._session:
             return {"ok": False, "error": "Sign in first."}
+        # The lock makes sure a download cannot finish at the very moment more is being added.
         with self._lock:
             if self._running:
                 if not self._accepting or aio.EXTERNAL_CANCEL.is_set():
@@ -964,6 +1041,7 @@ class Backend:
                         self._batch.append(r)
                 self._queue += new
                 return {"ok": True, "queued": len(new)}
+        # Nothing running: start a new batch on its own thread.
         folder = self._folder()
         if not folder:
             return {"ok": False, "error": "Choose a download folder first."}
@@ -987,6 +1065,8 @@ class Backend:
         aio.EXTERNAL_CANCEL.set()                       # run_parallel stops its own transfers and marks them cancelled
         return {"ok": True}
 
+    # The download itself. It loops, because episodes may be added while it runs, and because
+    # an expired sign-in is renewed once and the unfinished ones tried again.
     def _run(self, recs, folder, overwrite):
         try:
             flags = self._flags
@@ -1008,6 +1088,8 @@ class Backend:
             aio.ON_RESULT = self._note_result
             self._active = set()
             aio.ON_START = lambda rec: self._active.add(aio.rec_key(rec))
+            # run_parallel downloads several at once and reports how each ended:
+            # ok, skipped, failed, cancelled, rate (told to slow down), auth or stopped.
             while pending and not aio.EXTERNAL_CANCEL.is_set():
                 results = aio.run_parallel(list(pending), self._session, folder, want_cover, self._cache,
                                            self._catalog, max(1, min(workers, len(pending))))
@@ -1044,6 +1126,7 @@ class Backend:
                 self._running, self._accepting, self._queue = False, False, []
 
 
+# Lets the console version reuse a sign-in saved by the window.
 def saved_session(base=None):
     """The sign-in saved by this window, for the console version. None if there is none or it has expired."""
     if not CLIENT_ID:
@@ -1057,9 +1140,11 @@ PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AIO Downloader</title>
 <style>
+/* ---------- colors: light by default, dark when the system or the Theme setting says so ---------- */
 :root{--bg:#fff;--panel:#f5f5f5;--ink:#1f1f1f;--mute:#6e6e6e;--line:#d6d6d6;--field:#fff;--hover:#f0f4f9;--acc:#1c64b7;--good:#267a3e;--warn:#8a6100;--bad:#b32a1d;color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1e1e1e;--panel:#252526;--ink:#e4e4e4;--mute:#9a9a9a;--line:#3a3a3a;--field:#2d2d2d;--hover:#2a2d2e;--acc:#3b82d6;--good:#73c991;--warn:#d7ba7d;--bad:#f48771;color-scheme:dark}}
 :root[data-theme=dark]{--bg:#1e1e1e;--panel:#252526;--ink:#e4e4e4;--mute:#9a9a9a;--line:#3a3a3a;--field:#2d2d2d;--hover:#2a2d2e;--acc:#3b82d6;--good:#73c991;--warn:#d7ba7d;--bad:#f48771;color-scheme:dark}
+/* ---------- basic layout, buttons and text boxes ---------- */
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
 .hide{display:none!important}
@@ -1076,10 +1161,12 @@ input[type=checkbox]{margin:0 5px 0 0;vertical-align:-2px;accent-color:var(--acc
 :focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}
 .icon{padding:4px 7px}
+/* ---------- sign-in screen ---------- */
 #signin-view{max-width:420px;margin:48px auto;padding:0 16px;width:100%}
 #signin-view h1{font-size:18px;font-weight:600;margin:0 0 12px}#signin-view textarea{width:100%;min-height:70px;margin:6px 0}
 #signin-view .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
 details summary{cursor:pointer;color:var(--mute);margin-top:12px}
+/* ---------- search bar, episode list, home tabs and cover cards ---------- */
 #search textarea{flex:1 1 260px;height:30px;min-height:30px;resize:vertical;overflow:auto}
 #listhead{display:flex;gap:10px;align-items:center;padding:4px 12px;border-block:1px solid var(--line);background:var(--panel)}
 #items{flex:1 1 120px;overflow:auto;min-height:90px}
@@ -1100,12 +1187,14 @@ details summary{cursor:pointer;color:var(--mute);margin-top:12px}
 #listtop{display:flex;gap:14px;align-items:center;padding:10px var(--side);flex:none;flex-wrap:wrap}
 #listtop img{width:110px;border-radius:4px}#listtop h2{font-size:17px;margin:0 0 6px}#lbonus button{margin:0 0 6px}#listtop button{margin-right:6px}
 @media (max-height:720px){#listtop img{width:64px}#listtop{padding-block:6px}}
+/* ---------- the draggable log area and messages ---------- */
 #grip{height:7px;cursor:row-resize;background:var(--panel);border-block:1px solid var(--line);touch-action:none;flex:none}#grip:hover,#grip:focus-visible{background:var(--acc)}
 .empty{color:var(--mute);padding:24px 12px;text-align:center}
 .msg{padding:0 12px}.msg button{margin-left:8px}.msg:not(:empty){padding:5px 12px}.bad{color:var(--bad)}.good{color:var(--good)}.warn{color:var(--warn)}
 #folder{flex:1 1 320px}
 #activity{border-top:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:hidden}#activity .bar{padding:3px 12px;background:var(--panel)}
 #log{height:110px;flex:0 1 auto;min-height:0;overflow:auto;padding:6px 12px;font:12px/1.5 Consolas,ui-monospace,monospace;white-space:pre-wrap}
+/* ---------- pop-ups: Settings and Preview ---------- */
 .veil{position:fixed;inset:0;z-index:10;background:#0007;display:flex;align-items:center;justify-content:center;padding:16px}
 .dialog{background:var(--bg);border:1px solid var(--line);border-radius:6px;width:100%;max-width:460px;max-height:100%;display:flex;flex-direction:column;box-shadow:0 8px 30px #0005}
 .dialog .top{display:flex;gap:8px;align-items:flex-start;padding:10px 14px;border-bottom:1px solid var(--line)}
@@ -1131,10 +1220,12 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
 #pfacts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px}#pfacts span{color:var(--mute)}#pfacts b{font-weight:400}
 #player{width:100%;margin-top:8px}#clipmsg{white-space:pre-line;overflow-wrap:anywhere}#pdev{margin-top:10px}
 </style></head><body>
+<!-- Title bar with the version, account buttons and the Settings gear. -->
 <header><span class="fill"><b>AIO Downloader</b> <span class="mute" id="ver"></span></span>
  <span id="account" class="hide"><span id="who"></span> <button class="link" id="switch">Switch profile</button> <button class="link" id="signout">Sign out</button></span>
  <button class="icon" id="gear" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button></header>
 
+<!-- Sign-in screen: first the Sign in button (#out), then the profile picker (#prof). -->
 <div id="signin-view">
  <div id="out"><h1>Sign in to the Club</h1><div class="row"><button class="main" id="signin">Sign in</button><button id="resume" class="hide">Use saved sign-in</button></div>
   <label><input type="checkbox" id="stay">Keep me signed in on this computer</label>
@@ -1143,6 +1234,7 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
  <div id="prof" class="hide"><h1>Choose a profile</h1><div class="row"><select id="plist" class="fill"></select><input type="password" id="pin" placeholder="PIN" style="width:90px" class="hide"><button class="main" id="pgo">Continue</button><button id="pcancel" class="hide">Cancel</button></div><div class="mute" id="pnote"></div></div>
  <div class="msg" id="m1" style="padding-inline:0"></div></div>
 
+<!-- Main screen: search, list of episodes or cover cards, activity log, download bar. -->
 <div id="app-view" class="hide" style="display:flex;flex-direction:column;flex:1;min-height:0">
  <div class="bar" id="search"><textarea id="q" rows="1" aria-label="Episodes to find" placeholder="Number, title, album, season, or episode link"></textarea><button class="main" id="find">Search</button><button id="clear">Home</button><button id="openpl" title="Open a .aiopl playlist file">Playlist file</button></div>
  <div class="msg" id="m2" role="status"></div>
@@ -1157,6 +1249,7 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
   <button id="stop" class="hide">Stop</button><button class="main" id="go" disabled>Download</button></footer>
 </div>
 
+<!-- Settings pop-up. The "Advanced settings" tick reveals the rest. -->
 <div class="veil hide" id="settings"><div class="dialog" role="dialog" aria-label="Settings"><div class="top"><b class="fill">Settings</b><button id="sclose">Done</button></div><div class="body">
  <div class="set"><span>Theme</span><span class="seg" id="themes"><button data-t="system"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg>System</button><button data-t="light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>Light</button><button data-t="dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.500 8.500 0 1 0 10.5 10.5z"/></svg>Dark</button></span></div>
  <div id="userset">
@@ -1175,26 +1268,37 @@ header,footer,.bar,#activity .bar,#listhead,.item,.msg:not(:empty),#log{padding-
   <h3>Catalog</h3><div class="set"><span class="mute">Backup way: add episodes from a browser HAR file</span><button id="upd">Choose file</button></div>
  </div></div></div></div></div>
 
+<!-- Preview pop-up for one episode. -->
 <div class="veil hide" id="modal"><div class="dialog" role="dialog" aria-label="Episode preview"><div class="top"><div class="fill"><b id="ptitle"></b><div class="mute" id="palbum"></div></div><button id="pclose">Close</button></div>
  <div class="top"><button id="pprev">‹ Previous</button><span class="fill"></span><button id="pnext">Next ›</button></div>
  <div class="body"><img id="pimg" class="hide" alt=""><div id="pclip"><button id="playclip">Play preview clip</button><audio id="player" controls class="hide"></audio><div class="mute" id="clipmsg"></div></div>
   <p id="pdesc"></p><div id="pfacts"></div><p id="pdev"></p><div class="mute" id="pnote2"></div><p><button id="popen">Open on the Club website</button></p></div></div></div>
 <script>
+// How this script works: "api" is the Python Backend; every api.something() call runs that
+// method and waits for the answer. The script only draws what comes back.
+// $ finds an element by id; show() hides or reveals one.
 const $=id=>document.getElementById(id),show=(id,on)=>$(id).classList.toggle("hide",!on);
+// State: api, how far the log has been read (since), the timer while downloading (poll),
+// and what is on screen (tab, page, lists).
 let api,since=0,poll=null,profiles=[],pkey=null,theme="system",formats={},lists=null,lastSearch=null,inBatch=new Set(),active=new Set(),lastFocus=null,tab="albums",newest=false,page=null,needLists=false,updating=false;
 const TABS=[["albums","Albums"],["seasons","Club Seasons"],["series","Series & Story Arcs"],["collections","Collections"],["audiobooks","Audiobooks"]];
+// Status lines under the search box and above the bottom bar.
 function msg(id,t,k){const e=$(id);e.textContent=t||"";e.className="msg "+(k||"")}
 function say(t,k){msg($("app-view").classList.contains("hide")?"m1":"m3",t,k)}
+// While a pop-up is open the page behind it is made inactive, and focus returns afterwards.
 function dialogs(){const open=!$("modal").classList.contains("hide")||!$("settings").classList.contains("hide");
  for(const e of [document.querySelector("header"),$("signin-view"),$("app-view")])e.inert=open;
  if(!open&&lastFocus){if(lastFocus.isConnected)lastFocus.focus();lastFocus=null}}
 function dialog(id,on){const was=!$(id).classList.contains("hide");if(on&&!was)lastFocus=document.activeElement;show(id,on);if(on===was)return;dialogs();if(on)$(id==="modal"?"pclose":"sclose").focus()}
+// Switch between the sign-in screen and the main screen.
 function paintAuth(s){const inn=!!s.signed_in;show("signin-view",!inn);show("app-view",inn);show("account",inn);show("out",true);show("prof",false);
  $("who").textContent=inn?s.name||"":"";show("userset",inn);show("switch",s.can_switch);show("resume",s.saved)}
 function paintTheme(){const r=document.documentElement;theme==="system"?r.removeAttribute("data-theme"):r.setAttribute("data-theme",theme);
  for(const b of $("themes").children)b.setAttribute("aria-pressed",b.dataset.t===theme)}
+// el(tag, class, text) builds an element; text is never treated as markup.
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 function pageHead(p){page=p||null;$("lbonus").replaceChildren();show("listtop",!!p);if(!p)return;$("ltitle").textContent=p.title;show("lcover",!!p.cover);if(p.cover)$("lcover").src=p.cover;show("lcopy",!!p.link);show("lopen",!!p.link)}
+// The home screen: tabs, then a grid of cards for the chosen tab.
 function empty(){pageHead();const bar=el("div");bar.id="tabs";bar.setAttribute("role","tablist");
  for(const [name,title] of TABS){const b=el("button","",title);b.setAttribute("role","tab");b.setAttribute("aria-selected",name===tab);b.onclick=()=>{tab=name;empty();$("items").querySelector('[aria-selected=true]').focus()};bar.append(b)}
  if(tab==="albums"){const b=el("button","",newest?"Newest first ↓":"Oldest first ↑");b.id="order";b.title="Change the order";b.onclick=()=>{newest=!newest;api.set_option("gui_newest",newest);empty();$("order").focus()};bar.append(b)}
@@ -1206,14 +1310,17 @@ function empty(){pageHead();const bar=el("div");bar.id="tabs";bar.setAttribute("
  $("items").scrollTop=0;counts()}
 function boxes(){return [...document.querySelectorAll("#items .item input")]}
 function ticked(){return boxes().filter(c=>c.checked).map(c=>c.dataset.k)}
+// Ticked boxes drive the "Download N" button.
 function counts(){const all=boxes(),n=ticked().length;show("listhead",all.length>0);$("count").textContent=all.length?`${n} of ${all.length} selected`:"";
  $("allbox").checked=!!n&&n===all.length;$("allbox").indeterminate=n>0&&n<all.length;
  for(const g of document.querySelectorAll(".group input")){const mine=all.filter(c=>c.dataset.g===g.dataset.g),m=mine.filter(c=>c.checked).length;g.checked=m===mine.length;g.indeterminate=m>0&&m<mine.length}
  const busy=poll!==null,add=busy?ticked().filter(k=>!active.has(k)).length:n;$("go").disabled=!add;$("go").textContent=busy?(add>1?`Add ${add} to queue`:"Add to queue"):(n>1?`Download ${n}`:"Download");
  for(const i of ["fmt","quality","cover","over","folder","browse","folders"])$(i).disabled=busy}
+// The quality choices depend on the file type.
 function paintQuality(want){const f=$("fmt").value,q=formats[f];
  const label=v=>v==="original"?"Original quality":v==="lossless"?"Lossless (large)":/^V/.test(v)?({V0:"V0 (best)",V2:"V2 (smaller)",V6:"V6 (smallest)"}[v]||v):v.replace("k"," kbps");
  $("quality").replaceChildren(...q.map(v=>new Option(label(v),v)));$("quality").value=q.includes(want)?want:q[0]}
+// Draws a list of episodes, with a heading per album when they come from several.
 function render(r){const rows=[];let last=null;pageHead(r.page);
  const order=[...new Set(r.items.map(i=>i.group))],items=r.page?r.items:[...r.items].sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group));
  for(const i of items){if(!r.page&&i.group!==last){last=i.group;const h=el("label","group"),c=el("input");c.type="checkbox";c.dataset.g=i.group;
@@ -1222,11 +1329,13 @@ function render(r){const rows=[];let last=null;pageHead(r.page);
   c.type="checkbox";c.checked=!i.ask;c.dataset.k=i.key;c.dataset.g=i.group;s.dataset.s=i.key;l.append(c,el("span","num",i.num),el("span","name",i.title),s);
   b.onclick=()=>preview(i.key);line.append(l,b);rows.push(line)}
  if(rows.length)$("items").replaceChildren(...rows);else empty();$("items").scrollTop=0;counts()}
+// Messages after a search: what was not found, and the offer to include bonus items.
 function report(r,again){const bits=[];if(r.unknown.length){const t="Not found: "+r.unknown.join("; ");bits.push(/[.!?]$/.test(t)?t:t+".")}if(r.ambiguous)bits.push("Several titles matched. Tick the ones you want.");
  bits.push(...r.notes);msg("m2",bits.join("  ")||(r.items.length?"":"Nothing found."),r.unknown.length?"warn":"");
  if(r.bonus){const b=el("button","link",`Include ${r.bonus} bonus item${r.bonus>1?"s":""}`);b.onclick=again;$(page?"lbonus":"m2").append(b)}}
 async function openList(i,bonus){const r=await api.open_collection(i,!!bonus);if(!r.ok){msg("m2",r.error,"bad");return}render(r);report(r,()=>openList(i,true));$("back").focus()}
 async function openBook(id){const r=await api.open_book(id);if(!r.ok){msg("m2",r.error,"bad");return}render(r);report(r);$("back").focus()}
+// Runs once when the window is ready: fill in saved settings, then draw the home screen.
 async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$("folder").value=s.folder;formats=s.formats;$("ver").textContent=s.version;
  $("fmt").replaceChildren(...Object.keys(formats).map(f=>new Option(f.toUpperCase(),f)));$("fmt").value=formats[s.format]?s.format:"mp3";paintQuality(s.quality);
  $("folders").value=s.folders;if(s.log_height)$("log").style.height=s.log_height+"px";
@@ -1236,6 +1345,7 @@ async function init(){api=pywebview.api;const s=await api.state();paintAuth(s);$
  newest=s.newest;lists=await api.browse();empty();needLists=s.need_lists;show("activity",true);details(false);if(s.signed_in)autoUpdate();if(!s.pywebview)msg("m1","pywebview is missing; only the cURL option works.","warn");
  if(!s.catalog)msg("m2","catalog.json was not found next to this file.","bad");if(s.running)watch();if(s.open){$("q").value=s.open;find()}}
 window.addEventListener("pywebviewready",init);
+// ---------- signing in ----------
 $("signin").onclick=async()=>{$("signin").disabled=true;msg("m1","Finish signing in in the other window.");
  const r=await api.sign_in();$("signin").disabled=false;if(!r.ok){msg("m1",r.error,"bad");return}showProfiles(r,false)};
 async function showProfiles(r,switching){profiles=r.profiles;$("plist").replaceChildren(...profiles.map((p,i)=>new Option(p.name,i)));
@@ -1243,6 +1353,7 @@ async function showProfiles(r,switching){profiles=r.profiles;$("plist").replaceC
  show("signin-view",true);show("app-view",false);show("account",false);show("out",false);show("prof",true);show("userset",false);show("pcancel",switching);msg("m1","");pinShow();
  const n=await api.log(0);const w=n.lines.filter(l=>l[1].startsWith("No custom profile name")).pop();$("pnote").textContent=w?w[1]:""}
 function pinShow(){const p=profiles[$("plist").value],ask=p.has_pin&&!p.remembered;show("pin",ask);if(!ask)$("pin").value=""}
+// After signing in, fetch the Club's lists by itself if the catalog has none yet.
 const signedIn=async()=>{msg("m1","");const s=await api.state();paintAuth(s);needLists=s.need_lists;if(s.signed_in)autoUpdate()};
 async function update(){since=(await api.log(0)).n;const r=await api.update_from_club();if(!r.ok){say(r.error,"bad");return}updating=true;watch("Updating from the Club…")}
 function autoUpdate(){if(!needLists||poll!==null)return;needLists=false;update()}
@@ -1265,6 +1376,7 @@ $("stay").onchange=()=>api.set_option("gui_stay",$("stay").checked);
 $("fmt").onchange=async()=>{await api.set_option("gui_format",$("fmt").value);paintQuality();api.set_option("gui_quality",$("quality").value)};$("cover").onchange=()=>api.set_option("gui_cover",$("cover").checked);
 $("browse").onclick=async()=>{$("folder").value=(await api.pick_folder()).folder};
 $("folder").onchange=async()=>{$("folder").value=(await api.set_folder($("folder").value)).folder};
+// ---------- searching ----------
 let searching=false;
 async function find(bonus){if(searching)return;searching=true;$("find").disabled=true;msg("m2","Searching…");let r;
  const text=bonus===true?lastSearch:$("q").value;
@@ -1272,6 +1384,7 @@ async function find(bonus){if(searching)return;searching=true;$("find").disabled
  lastSearch=text;render(r);report(r,()=>find(true))}
 $("find").onclick=()=>find();
 const enterSearches=()=>$("advanced").checked&&$("enter").value==="search";
+// The search box grows with several lines. Enter's job depends on the setting.
 function grow(){const q=$("q");if(!q.value.includes("\n")&&q.scrollHeight<=q.clientHeight+2)return;q.style.height="auto";q.style.height=Math.min(q.scrollHeight+2,160)+"px"}
 $("q").oninput=grow;
 $("q").onkeydown=e=>{if(e.key!=="Enter"||e.isComposing)return;
@@ -1280,6 +1393,7 @@ $("enter").onchange=()=>api.set_option("gui_enter",$("enter").value);
 $("clear").onclick=()=>{$("q").value="";$("q").style.height="";msg("m2","");msg("m3","");empty();$("q").focus()};
 $("items").onchange=counts;
 $("allbox").onchange=()=>{boxes().forEach(c=>c.checked=$("allbox").checked);counts()};
+// ---------- activity log ----------
 function details(open){show("log",open);show("grip",open);show("savelog",open);$("details").textContent=open?"Hide details":"Show details";$("details").setAttribute("aria-expanded",open)}
 $("details").onclick=()=>details($("log").classList.contains("hide"));
 $("clearlog").onclick=()=>{$("log").replaceChildren();msg("m3","");if(poll===null)$("progress").textContent="Activity"};
@@ -1288,11 +1402,13 @@ function logHeight(h){h=Math.max(50,Math.min(h,innerHeight-320));$("log").style.
 $("grip").onpointerdown=e=>{const from=e.clientY,h=$("log").offsetHeight,g=$("grip");g.setPointerCapture(e.pointerId);
  g.onpointermove=m=>logHeight(h+from-m.clientY);g.onpointerup=u=>{g.onpointermove=g.onpointerup=null;api.set_option("gui_log_height",logHeight(h+from-u.clientY))}};
 $("grip").onkeydown=e=>{if(e.key!=="ArrowUp"&&e.key!=="ArrowDown")return;e.preventDefault();api.set_option("gui_log_height",logHeight($("log").offsetHeight+(e.key==="ArrowUp"?20:-20)))};
+// ---------- downloading ----------
 $("go").onclick=async()=>{const keys=ticked();
  if(poll===null){await api.set_folder($("folder").value);since=(await api.log(0)).n}
  const r=await api.start(keys,$("over").checked);if(!r.ok){msg("m3",r.error,"bad");return}
  if(poll===null){msg("m3","");watch()}else{msg("m3",r.queued?`Added ${r.queued} to the queue.`:"Those are already in the queue.");boxes().forEach(c=>c.checked=false);counts()}};
 $("stop").onclick=()=>api.stop();
+// ---------- settings ----------
 $("gear").onclick=()=>{$("advnote").textContent="";dialog("settings",true)};$("sclose").onclick=()=>dialog("settings",false);
 $("themes").onclick=e=>{const b=e.target.closest("button");if(!b)return;theme=b.dataset.t;paintTheme();api.set_option("gui_theme",theme)};
 $("advanced").onchange=async()=>{const on=$("advanced").checked;show("adv",on);
@@ -1301,6 +1417,7 @@ $("advanced").onchange=async()=>{const on=$("advanced").checked;show("adv",on);
 $("quality").onchange=()=>api.set_option("gui_quality",$("quality").value);$("folders").onchange=()=>api.set_option("gui_folders",$("folders").value);$("threads").onchange=()=>api.set_option("workers",Number($("threads").value));
 $("fields").onchange=()=>api.set_option("gui_fields",[...$("fields").querySelectorAll("input:checked")].map(c=>c.value));
 $("upd").onclick=async()=>{since=(await api.log(0)).n;const r=await api.update_catalog();if(!r.ok){say(r.error,"bad")}else{updating=true;details(true);watch("Updating the catalog…")}dialog("settings",false)};
+// ---------- preview pop-up ----------
 function step(by){const keys=boxes().map(c=>c.dataset.k),k=keys[keys.indexOf(pkey)+by];if(k)preview(k)}
 $("pprev").onclick=()=>step(-1);$("pnext").onclick=()=>step(1);
 function stopClip(){const a=$("player");a.pause();a.removeAttribute("src");a.load();show("player",false);show("playclip",true);$("playclip").disabled=false;$("clipmsg").textContent=""}
@@ -1317,6 +1434,8 @@ $("pclose").onclick=shut;$("modal").onclick=e=>{if(e.target===$("modal"))shut()}
 addEventListener("keydown",e=>{if(e.key==="Escape"){shut();dialog("settings",false)}
  if(pkey!==null&&(e.key==="ArrowLeft"||e.key==="ArrowRight")&&e.target.id!=="player")step(e.key==="ArrowLeft"?-1:1)});
 $("popen").onclick=()=>api.open_club(pkey);
+// ---------- progress ----------
+// While something runs, ask Python for news every 0.7 seconds and update each row.
 const STATE={ok:"Saved",skipped:"Already saved",failed:"Failed",cancelled:"Stopped",rate:"Not downloaded",auth:"Not downloaded",stopped:"Not downloaded"};
 function watch(title){show("activity",true);show("stop",true);$("progress").textContent=title||"Starting…";inBatch=new Set();clearInterval(poll);poll=setInterval(tick,700);counts();tick()}
 function paintRows(r,running){const batch=new Set(r.batch);active=new Set(running?r.batch.filter(k=>r.done[k]!=="failed"&&r.done[k]!=="cancelled"):[]);
@@ -1343,6 +1462,7 @@ def main():
     if webview is None:
         print("This needs pywebview:   pip install pywebview")
         return 1
+    # From here on, anything printed goes to the window's log.
     sys.stdout = sys.stderr = backend_sink = LogSink()
     try:
         backend = Backend(sink=backend_sink)
