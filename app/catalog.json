@@ -1,7 +1,7 @@
 {
  "version": 2,
- "generated": "2026-12-28",
- "count": 1490,
+ "generated": "2026-12-30",
+ "count": 1491,
  "lists": [
   {
    "id": "a31Up00000A3LRxIAN",
@@ -16,7 +16,8 @@
     "a35Up000000h7npIAA",
     "a35Up000000h8APIAY",
     "a35Up000000h8bpIAA",
-    "a35Up000000h8f3IAA"
+    "a35Up000000h8f3IAA",
+    "a35Up000000h8lVIAQ"
    ]
   },
   {
@@ -33963,9 +33964,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 1,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 1,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -33984,9 +33985,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 2,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 2,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -34005,9 +34006,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 3,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 3,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -34026,9 +34027,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 4,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 4,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -34047,9 +34048,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 5,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 5,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -34068,9 +34069,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 6,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 6,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -34089,9 +34090,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 7,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 7,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -39633,9 +39634,9 @@
     "number": 83,
     "title": "Phase One",
     "track": 8,
-    "track_total": 8,
+    "track_total": 9,
     "main_track": 8,
-    "main_track_total": 8
+    "main_track_total": 9
    }
   },
   {
@@ -40035,6 +40036,27 @@
     "track_total": 19,
     "main_track": 18,
     "main_track_total": 19
+   }
+  },
+  {
+   "number": 1054,
+   "suffix": "",
+   "title": "The Vault, Part 3",
+   "media": "audio",
+   "audio_path": "private/audio/episode/9798892491440/full/FileGroup1/1054_the_vault_part_3_of_3_club_Mp4_Aac_256Kbps.mp4",
+   "id": "a35Up000000h8lVIAQ",
+   "cover_small": "https://d23sy43gbewnpt.cloudfront.net/public/images/content/the_vault_part_3_final-sm.jpg",
+   "cover_medium": "https://d23sy43gbewnpt.cloudfront.net/public/images/content/the_vault_part_3_final-med.jpg",
+   "bonus": false,
+   "cover": "https://d23sy43gbewnpt.cloudfront.net/public/images/content%20grouping/album-83-med.png",
+   "collection": {
+    "kind": "album",
+    "number": 83,
+    "title": "Phase One",
+    "track": 9,
+    "track_total": 9,
+    "main_track": 9,
+    "main_track_total": 9
    }
   }
  ]
