@@ -239,7 +239,7 @@ def _window_words(text):
 
 
 # What the preview can show: key, label, shown by default
-GUI_VERSION = "V9.7"                # raise this with every released change (Vx.x); see CHANGELOG.md
+GUI_VERSION = "V9.8"                # raise this with every released change (Vx.x); see CHANGELOG.md
 
 PREVIEW_FIELDS = [
     ("clip", "Preview clip", True), ("description", "Description", True), ("length", "Length", True),
@@ -325,6 +325,7 @@ def clean_cover(recs, fallback="", number=None):
 # ——— The program behind the window ——————————————————————————————————————————
 class Backend:
     _opened = False
+    _given_folder = ""                  # where AIO Player wants this run's downloads; not saved
     """Everything the page can ask for. Names starting with _ are private (not reachable from the page)."""
 
     def __init__(self, base=None, sink=None, load=True):
@@ -371,6 +372,8 @@ class Backend:
         opened = os.environ.pop("AIO_OPEN_PLAYLIST", "")
         if not opened and len(sys.argv) > 1 and sys.argv[1].lower().endswith(".aiopl") and not self._opened:
             opened = sys.argv[1]
+            if len(sys.argv) > 2 and os.path.isdir(sys.argv[2]):
+                self._given_folder = sys.argv[2]
         self._opened = True
         fmt = s.get("gui_format", "mp3")
         return {"open": opened if opened and Path(opened).is_file() else "",
@@ -398,6 +401,8 @@ class Backend:
 
     def _folder(self):
         """The chosen folder (Downloads until the person picks; an emptied box stays empty)."""
+        if self._given_folder:
+            return self._given_folder
         if "download_dir" in self._settings:
             return self._settings.get("download_dir") or ""
         return aio.downloads_dir()
@@ -715,12 +720,14 @@ class Backend:
         dialog = getattr(webview, "FileDialog", None)          # newer pywebview, else the older name
         res = self._win.create_file_dialog(dialog.FOLDER if dialog else webview.FOLDER_DIALOG)
         if res:
+            self._given_folder = ""
             self._save_setting(download_dir=str(res[0]))
         return {"folder": self._folder()}
 
     def set_folder(self, path):
         typed = (path or "").strip().strip('"\'').strip()          # an empty box stays empty, not "this folder"
         base = aio.resolve_download_dir(typed)[0] if typed else ""
+        self._given_folder = ""
         self._save_setting(download_dir=base)
         return {"folder": base}
 
